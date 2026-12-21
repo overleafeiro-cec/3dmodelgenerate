@@ -29,9 +29,9 @@ O resultado é uma malha densa reconstruída a partir das correspondências reai
 1. Instale uma versão recente do COLMAP e garanta que o executável `colmap` esteja no PATH.
 2. Para reconstrução densa, use uma build com CUDA compatível. A documentação do COLMAP indica que, sem CUDA, a funcionalidade densa não fica disponível; extração e matching esparsos podem funcionar em CPU, mas são muito mais lentos.
 3. Na aplicação, escolha **Várias fotografias (fotogrametria sem IA)**, carregue as fotos, selecione qualidade e execute.
-4. A aplicação gera STL e PLY. PLY é preferível quando se pretende preservar cores por vértice; STL contém apenas geometria.
+4. A aplicação gera STL e PLY em milímetros. Também tenta executar `mesh_texturer` para criar um pacote ZIP com `mesh.ply` e `texture.png`, projetando as fotografias reais sobre a superfície. O pacote texturizado mantém as coordenadas arbitrárias da fotogrametria; o STL separado já está normalizado para a dimensão indicada e não contém texturas.
 
-Referências oficiais: [COLMAP CLI](https://colmap.github.io/cli.html), [tutorial de reconstrução](https://colmap.github.io/tutorial.html), [FAQ de GPU/CUDA](https://colmap.github.io/faq.html).
+Referências oficiais: [COLMAP CLI](https://colmap.github.io/cli.html), [tutorial de reconstrução](https://colmap.github.io/tutorial.html), [formato de saída e atlas de textura](https://colmap.github.io/format.html), [FAQ de GPU/CUDA](https://colmap.github.io/faq.html).
 
 ### 3. Geração por IA — opcional
 O backend Hunyuan3D-2.1 continua disponível como opção independente. O servidor e os pesos não são instalados automaticamente. Consulte a [licença oficial](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE) e as condições territoriais/comerciais antes de usar.

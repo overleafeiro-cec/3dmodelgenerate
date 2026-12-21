@@ -1,5 +1,6 @@
 from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
@@ -34,8 +35,15 @@ def test_colmap_command_uses_sift_and_automatic_reconstruction(monkeypatch):
         return "/usr/bin/colmap"
 
     def fake_run(command, **kwargs):
+        captured.setdefault("commands", []).append(command)
+        if command[1] == "mesh_texturer":
+            output = Path(command[command.index("--output_path") + 1])
+            output.mkdir(parents=True)
+            source = Path(command[command.index("--input_path") + 1])
+            (output / "mesh.ply").write_bytes(source.read_bytes())
+            (output / "texture.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\n")
+            return type("Result", (), {"returncode": 0, "stdout": "textured", "stderr": ""})()
         captured["command"] = command
-        captured["kwargs"] = kwargs
         workspace = Path(command[command.index("--workspace_path") + 1])
         dense = workspace / "dense"
         dense.mkdir(parents=True)
@@ -50,10 +58,11 @@ def test_colmap_command_uses_sift_and_automatic_reconstruction(monkeypatch):
         ("two.jpg", _image_bytes((0, 0, 0))),
         ("three.jpg", _image_bytes((30, 200, 10))),
     ]
-    mesh, ply_bytes, log = photo.reconstruct_with_colmap(
+    mesh, ply_bytes, texture_bundle, log = photo.reconstruct_with_colmap(
         photos, quality="MEDIUM", target_max_dimension_mm=50, use_gpu=True
     )
     command = captured["command"]
+    assert captured["commands"][1][1] == "mesh_texturer"
     assert command[1] == "automatic_reconstructor"
     assert command[command.index("--feature") + 1] == "SIFT"
     assert command[command.index("--mesher") + 1] == "POISSON"
@@ -62,6 +71,10 @@ def test_colmap_command_uses_sift_and_automatic_reconstruction(monkeypatch):
     assert mesh.bounds[0, 2] == pytest.approx(0.0)
     assert ply_bytes.startswith(b"ply")
     assert "Fotografias processadas: 3" in log
+    assert texture_bundle is not None
+    with ZipFile(BytesIO(texture_bundle)) as archive:
+        assert "mesh.ply" in archive.namelist()
+        assert "texture.png" in archive.namelist()
 
 
 def test_colmap_failure_reports_log(monkeypatch):

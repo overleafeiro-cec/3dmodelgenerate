@@ -87,7 +87,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
                     "A executar SIFT, estimativa das câmaras, estéreo multi-vista e construção da malha. "
                     "Este processo pode demorar."
                 ):
-                    mesh, ply_bytes, reconstruction_log = reconstruct_with_colmap(
+                    mesh, ply_bytes, texture_bundle, reconstruction_log = reconstruct_with_colmap(
                         input_images,
                         colmap_executable=colmap_executable,
                         quality=quality,
@@ -97,6 +97,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
                     )
                 st.session_state["photogrammetry_mesh"] = mesh
                 st.session_state["photogrammetry_ply"] = ply_bytes
+                st.session_state["photogrammetry_texture_bundle"] = texture_bundle
                 st.session_state["photogrammetry_summary"] = reconstruction_log
                 st.success("Reconstrução multi-vista concluída.")
             except PhotogrammetryError as exc:
@@ -142,6 +143,16 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
             file_name="3dmodelgenerate-photogrammetry.ply",
             mime="application/octet-stream",
         )
+        texture_bundle = st.session_state.get("photogrammetry_texture_bundle")
+        if texture_bundle:
+            st.download_button(
+                "Descarregar pacote com textura fotográfica (PLY + atlas)",
+                data=texture_bundle,
+                file_name="3dmodelgenerate-textured-colmap.zip",
+                mime="application/zip",
+            )
+        else:
+            st.caption("A geometria foi criada; o atlas de textura não ficou disponível nesta execução.")
         with st.expander("Resumo e registo técnico da reconstrução"):
             st.code(st.session_state["photogrammetry_summary"])
     st.stop()

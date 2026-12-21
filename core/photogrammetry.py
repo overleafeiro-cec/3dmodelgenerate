@@ -5,6 +5,7 @@ import hashlib
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from typing import Iterable
@@ -96,7 +97,7 @@ def reconstruct_with_colmap(
     target_max_dimension_mm: float = 100.0,
     use_gpu: bool = True,
     timeout_seconds: int = 7200,
-) -> tuple[trimesh.Trimesh, bytes, str]:
+) -> tuple[trimesh.Trimesh, bytes, bytes | None, str]:
     """Run COLMAP's classical automatic SfM+MVS pipeline and return mesh, PLY bytes and log.
 
     Uses SIFT (hand-crafted scale-invariant features), incremental structure-from-motion,
@@ -176,6 +177,46 @@ def reconstruct_with_colmap(
             ply_bytes = mesh.export(file_type="ply")
         except Exception as exc:
             raise PhotogrammetryError(f"Não foi possível exportar o resultado PLY: {exc}") from exc
+        texture_bundle = None
+        texture_log = ""
+        texture_output = workspace / "dense" / "textured"
+        texture_command = [
+            executable,
+            "mesh_texturer",
+            "--workspace_path", str(workspace / "dense"),
+            "--input_path", str(mesh_path),
+            "--output_path", str(texture_output),
+        ]
+        try:
+            textured = subprocess.run(
+                texture_command,
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+            )
+            texture_log = (textured.stdout or "") + "\\n" + (textured.stderr or "")
+            texture_ply = texture_output / "mesh.ply"
+            texture_atlas = texture_output / "texture.png"
+            if textured.returncode == 0 and texture_ply.is_file() and texture_atlas.is_file():
+                archive = BytesIO()
+                with zipfile.ZipFile(archive, mode="w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                    for asset in texture_output.rglob("*"):
+                        if asset.is_file():
+                            bundle.write(asset, arcname=asset.relative_to(texture_output).as_posix())
+                    bundle.writestr(
+                        "LEIA-ME.txt",
+                        "Malha texturizada gerada pelo COLMAP mesh_texturer.\\n"
+                        "A malha mesh.ply mantém coordenadas de escala arbitrária da fotogrametria.\\n"
+                        f"Para igualar o STL exportado, ajuste a maior dimensão do modelo para {target_max_dimension_mm:.2f} mm.\\n"
+                        "O STL fornecido separadamente está normalizado em milímetros e não contém texturas.\\n",
+                    )
+                texture_bundle = archive.getvalue()
+            else:
+                texture_log = texture_log[-3000:]
+        except (OSError, subprocess.SubprocessError) as exc:
+            texture_log = f"Texturização opcional não concluída: {exc}"
+
         summary = (
             f"Fotografias processadas: {image_count}; qualidade: {quality}; "
             f"vértices: {len(mesh.vertices)}; faces: {len(mesh.faces)}; "
