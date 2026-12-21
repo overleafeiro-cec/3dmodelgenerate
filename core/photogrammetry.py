@@ -109,12 +109,12 @@ def reconstruct_with_colmap(
     if timeout_seconds < 60:
         raise PhotogrammetryError("O tempo limite deve ser de pelo menos 60 segundos.")
 
-    executable = locate_colmap(colmap_executable)
     with tempfile.TemporaryDirectory(prefix="3dmodelgenerate_colmap_") as temporary:
         workspace = Path(temporary) / "workspace"
         image_dir = workspace / "images"
         workspace.mkdir(parents=True, exist_ok=True)
         image_count = _write_input_images(images, image_dir)
+        executable = locate_colmap(colmap_executable)
 
         command = [
             executable,
