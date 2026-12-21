@@ -195,7 +195,7 @@ def reconstruct_with_colmap(
                 timeout=timeout_seconds,
                 check=False,
             )
-            texture_log = (textured.stdout or "") + "\\n" + (textured.stderr or "")
+            texture_log = (textured.stdout or "") + "\n" + (textured.stderr or "")
             texture_ply = texture_output / "mesh.ply"
             texture_atlas = texture_output / "texture.png"
             if textured.returncode == 0 and texture_ply.is_file() and texture_atlas.is_file():
@@ -206,10 +206,12 @@ def reconstruct_with_colmap(
                             bundle.write(asset, arcname=asset.relative_to(texture_output).as_posix())
                     bundle.writestr(
                         "LEIA-ME.txt",
-                        "Malha texturizada gerada pelo COLMAP mesh_texturer.\\n"
-                        "A malha mesh.ply mantém coordenadas de escala arbitrária da fotogrametria.\\n"
-                        f"Para igualar o STL exportado, ajuste a maior dimensão do modelo para {target_max_dimension_mm:.2f} mm.\\n"
-                        "O STL fornecido separadamente está normalizado em milímetros e não contém texturas.\\n",
+                        "\n".join([
+                            "Malha texturizada gerada pelo COLMAP mesh_texturer.",
+                            "A malha mesh.ply mantém coordenadas de escala arbitrária da fotogrametria.",
+                            f"Para igualar o STL exportado, ajuste a maior dimensão do modelo para {target_max_dimension_mm:.2f} mm.",
+                            "O STL fornecido separadamente está normalizado em milímetros e não contém texturas.",
+                        ]),
                     )
                 texture_bundle = archive.getvalue()
             else:
@@ -222,4 +224,9 @@ def reconstruct_with_colmap(
             f"vértices: {len(mesh.vertices)}; faces: {len(mesh.faces)}; "
             f"malha fechada: {mesh.is_watertight}."
         )
-        return mesh, bytes(ply_bytes), summary + "\n\n" + log[-12000:]
+        if texture_bundle is not None:
+            summary += " Atlas de textura fotográfica gerado (mesh.ply + texture.png)."
+        else:
+            summary += " Atlas de textura não disponível; STL e PLY geométricos foram gerados."
+        complete_log = log + "\n\n--- mesh_texturer ---\n" + texture_log
+        return mesh, bytes(ply_bytes), texture_bundle, summary + "\n\n" + complete_log[-16000:]
