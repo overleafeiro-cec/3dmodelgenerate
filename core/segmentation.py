@@ -1,0 +1,32 @@
+from __future__ import annotations
+import cv2
+import numpy as np
+from PIL import Image
+
+
+def segment_main_object(image: Image.Image, margin_fraction: float = 0.06) -> np.ndarray:
+    """Segmenta o maior objeto em primeiro plano com OpenCV GrabCut."""
+    rgb = np.asarray(image.convert("RGB"))
+    if rgb.ndim != 3 or rgb.shape[2] != 3:
+        raise ValueError("A imagem deve ser RGB.")
+    h, w = rgb.shape[:2]
+    if min(h, w) < 20:
+        raise ValueError("A imagem é demasiado pequena para segmentação.")
+    margin_fraction = float(np.clip(margin_fraction, 0.01, 0.20))
+    mx, my = max(1, int(w * margin_fraction)), max(1, int(h * margin_fraction))
+    rect = (mx, my, max(1, w - 2 * mx), max(1, h - 2 * my))
+    mask = np.zeros((h, w), np.uint8)
+    bg, fg = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+    try:
+        cv2.grabCut(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), mask, rect, bg, fg, 5, cv2.GC_INIT_WITH_RECT)
+    except cv2.error as exc:
+        raise RuntimeError(f"Falha na segmentação: {exc}") from exc
+    binary = np.isin(mask, [cv2.GC_FGD, cv2.GC_PR_FGD]).astype(np.uint8)
+    binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    if count <= 1:
+        raise RuntimeError("Não foi possível identificar o objeto principal.")
+    largest = labels == (1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA])))
+    if largest.mean() < 0.005:
+        raise RuntimeError("O objeto identificado é demasiado pequeno.")
+    return largest

@@ -1,0 +1,8 @@
+streamlit>=1.35,<2
+numpy>=1.26,<3
+Pillow>=10,<13
+opencv-python-headless>=4.9,<5
+trimesh>=4.4,<5
+shapely>=2.0,<3
+plotly>=5.22,<7
+pytest>=8,<9
