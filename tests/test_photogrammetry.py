@@ -11,7 +11,7 @@ import core.photogrammetry as photo
 
 def _image_bytes(color=(120, 80, 40)):
     buffer = BytesIO()
-    Image.new("RGB", (160, 120), color).save(buffer, format="JPEG")
+    Image.new("RGB", (160, 160), color).save(buffer, format="JPEG")
     return buffer.getvalue()
 
 
