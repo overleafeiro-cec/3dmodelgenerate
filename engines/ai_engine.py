@@ -1,12 +1,27 @@
+"""Public AI engine interface used by the application."""
 from PIL import Image
 import trimesh
 
+from .hunyuan3d_api import (
+    Hunyuan3DError,
+    check_hunyuan3d_connection,
+    generate_hunyuan3d,
+)
+
 
 class AIGenerationNotConfigured(RuntimeError):
-    pass
+    """Compatibility exception retained for optional AI backends."""
 
 
-def generate(image: Image.Image,prompt: str="") -> trimesh.Trimesh:
-    """Ponto de extensão para um backend de imagem-para-3D."""
-    del image,prompt
-    raise AIGenerationNotConfigured("O motor de IA ainda não está configurado.")
+def generate(image: Image.Image, api_url: str = "http://127.0.0.1:8081") -> tuple[trimesh.Trimesh, bytes]:
+    """Generate a full mesh through the configured Hunyuan3D-2.1 server."""
+    return generate_hunyuan3d(image=image, api_url=api_url)
+
+
+__all__ = [
+    "AIGenerationNotConfigured",
+    "Hunyuan3DError",
+    "check_hunyuan3d_connection",
+    "generate",
+    "generate_hunyuan3d",
+]

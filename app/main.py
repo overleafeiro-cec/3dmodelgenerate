@@ -1,71 +1,258 @@
 from __future__ import annotations
+
+import hashlib
 import io
+import os
+
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
 from PIL import Image
+from streamlit_drawable_canvas import st_canvas
+
 from core.depth_estimation import estimate_depth_map
 from core.segmentation import segment_main_object
-from engines.ai_engine import AIGenerationNotConfigured,generate as generate_with_ai
+from core.silhouette_editor import (
+    apply_silhouette_alpha,
+    canvas_image_to_mask,
+    mask_to_canvas_image,
+)
+from engines.ai_engine import Hunyuan3DError, check_hunyuan3d_connection, generate
 from exporters.stl_exporter import export_stl_bytes
-from geometry.mesh_builder import build_depth_mesh,build_heightmap_mesh,build_silhouette_extrusion,image_to_heightmap
+from geometry.mesh_builder import (
+    build_depth_mesh,
+    build_heightmap_mesh,
+    build_silhouette_extrusion,
+    image_to_heightmap,
+)
 
-st.set_page_config(page_title="3DModelGenerate",page_icon="🧊",layout="wide")
+
+st.set_page_config(page_title="3DModelGenerate", page_icon="🧊", layout="wide")
 st.title("3DModelGenerate")
-st.caption("Converta uma imagem 2D numa malha 3D exportável.")
-uploaded=st.file_uploader("Selecione uma imagem",type=["png","jpg","jpeg"])
+st.caption("Converta uma imagem 2D em relevo, numa malha reconstruída ou num objeto 3D gerado por IA.")
+
+uploaded = st.file_uploader("Selecione uma imagem", type=["png", "jpg", "jpeg"])
 if uploaded is None:
-    st.info("Carregue uma imagem e escolha um modo de geração.");st.stop()
-try: image=Image.open(io.BytesIO(uploaded.getvalue())).convert("RGB")
+    st.info("Carregue uma imagem para começar.")
+    st.stop()
+
+try:
+    image_bytes = uploaded.getvalue()
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
 except Exception as exc:
-    st.error(f"Não foi possível abrir a imagem: {exc}");st.stop()
-left,right=st.columns(2)
-with left: st.image(image,caption="Imagem original",use_container_width=True)
+    st.error(f"Não foi possível abrir a imagem: {exc}")
+    st.stop()
+
+image_id = hashlib.sha256(image_bytes).hexdigest()[:12]
+if st.session_state.get("active_image_id") != image_id:
+    st.session_state["active_image_id"] = image_id
+    st.session_state["generated_mesh"] = None
+    st.session_state["generated_glb"] = None
+
+left, right = st.columns([1, 1])
+with left:
+    st.image(image, caption="Imagem original", use_container_width=True)
+
 with right:
-    mode=st.radio("Modo",["Relevo 2.5D","Extrusão de silhueta","Reconstrução própria (profundidade estimada)","Geração por IA"])
-    width=st.slider("Largura (mm)",20,200,100)
-    if mode=="Relevo 2.5D":
-        base=st.slider("Base (mm)",1.0,10.0,2.0,0.5);relief=st.slider("Altura máxima (mm)",0.0,30.0,8.0,0.5)
-        resolution=st.slider("Resolução",32,256,128,16);invert=st.checkbox("Inverter alturas")
-    elif mode=="Extrusão de silhueta":
-        thickness=st.slider("Profundidade (mm)",2.0,40.0,10.0,1.0);margin=st.slider("Margem (%)",1,20,6)/100
-    elif mode=="Reconstrução própria (profundidade estimada)":
-        thickness=st.slider("Profundidade máxima (mm)",4.0,60.0,20.0,1.0)
-        resolution=st.slider("Resolução",48,256,160,16);lighting=st.slider("Peso da iluminação",0.0,0.85,0.35,0.05)
-        margin=st.slider("Margem (%)",1,20,6)/100
-        st.caption("A profundidade é estimada a partir do contorno e da luminância; não representa geometria métrica real.")
+    mode = st.radio(
+        "Modo de geração",
+        [
+            "Relevo 2.5D",
+            "Extrusão de silhueta",
+            "Reconstrução própria (profundidade estimada)",
+            "Geração completa por IA (Hunyuan3D-2.1)",
+        ],
+    )
+    width_mm = st.slider("Largura do modelo (mm)", 20, 200, 100)
+
+    if mode == "Relevo 2.5D":
+        base_mm = st.slider("Espessura da base (mm)", 1.0, 10.0, 2.0, 0.5)
+        relief_mm = st.slider("Altura máxima do relevo (mm)", 0.0, 30.0, 8.0, 0.5)
+        resolution = st.slider("Resolução da malha", 32, 256, 128, 16)
+        invert = st.checkbox("Inverter alturas (escuro mais alto)", value=False)
+    elif mode == "Extrusão de silhueta":
+        thickness_mm = st.slider("Profundidade da extrusão (mm)", 2.0, 40.0, 10.0, 1.0)
+    elif mode == "Reconstrução própria (profundidade estimada)":
+        thickness_mm = st.slider("Profundidade máxima estimada (mm)", 4.0, 60.0, 20.0, 1.0)
+        resolution = st.slider("Resolução da reconstrução", 48, 256, 160, 16)
+        lighting_weight = st.slider("Peso da iluminação na estimativa", 0.0, 0.85, 0.35, 0.05)
     else:
-        prompt=st.text_input("Descrição opcional")
-        st.warning("O motor de IA ainda precisa de um backend configurado.")
-if st.button("Gerar modelo",type="primary",use_container_width=True):
+        api_url = st.text_input(
+            "URL do servidor Hunyuan3D-2.1",
+            value=os.getenv("HUNYUAN3D_API_URL", "http://127.0.0.1:8081"),
+            help="Por padrão, usa um servidor Hunyuan3D executado nesta máquina.",
+        )
+        timeout_seconds = st.slider("Limite de espera da geração (segundos)", 120, 1800, 1200, 60)
+        if st.button("Testar ligação ao servidor de IA"):
+            try:
+                status = check_hunyuan3d_connection(api_url)
+                st.success(f"Servidor Hunyuan3D disponível: {status}")
+            except Hunyuan3DError as exc:
+                st.error(str(exc))
+        st.caption("O servidor oficial tenta gerar geometria e texturas PBR; se a etapa de textura falhar, pode devolver a malha sem textura.")
+
+needs_silhouette = mode in {
+    "Extrusão de silhueta",
+    "Reconstrução própria (profundidade estimada)",
+    "Geração completa por IA (Hunyuan3D-2.1)",
+}
+
+mask = None
+if needs_silhouette:
+    st.subheader("Selecionar e editar a silhueta")
+    st.write("Branco = objeto incluído. Preto = fundo excluído. Pinte para corrigir a seleção automática.")
+    mask_key = f"silhouette_mask_{image_id}"
+    version_key = f"silhouette_canvas_version_{image_id}"
+
+    if mask_key not in st.session_state:
+        try:
+            st.session_state[mask_key] = segment_main_object(image)
+            st.session_state[f"silhouette_note_{image_id}"] = "Seleção inicial criada automaticamente."
+        except Exception as exc:
+            st.session_state[mask_key] = np.zeros((image.height, image.width), dtype=bool)
+            st.session_state[f"silhouette_note_{image_id}"] = f"Seleção automática indisponível: {exc}. Desenhe a silhueta manualmente."
+
+    st.session_state.setdefault(version_key, 0)
+    col_auto, col_clear = st.columns(2)
+    if col_auto.button("Detectar novamente", use_container_width=True):
+        try:
+            st.session_state[mask_key] = segment_main_object(image)
+            st.session_state[f"silhouette_note_{image_id}"] = "Silhueta detetada novamente."
+        except Exception as exc:
+            st.error(f"Não foi possível detetar o objeto: {exc}")
+        st.session_state[version_key] += 1
+        st.rerun()
+    if col_clear.button("Limpar silhueta", use_container_width=True):
+        st.session_state[mask_key] = np.zeros((image.height, image.width), dtype=bool)
+        st.session_state[version_key] += 1
+        st.rerun()
+
+    note = st.session_state.get(f"silhouette_note_{image_id}")
+    if note:
+        st.caption(note)
+
+    brush_action = st.radio(
+        "Ação do pincel",
+        ["Adicionar à silhueta", "Apagar da silhueta"],
+        horizontal=True,
+        key=f"silhouette_action_{image_id}",
+    )
+    brush_width = st.slider("Tamanho do pincel", 3, 64, 20, 1, key=f"silhouette_brush_{image_id}")
+    current_mask = st.session_state[mask_key]
+    canvas_background = mask_to_canvas_image(current_mask, max_side=680)
+    canvas_width, canvas_height = canvas_background.size
+    canvas_result = st_canvas(
+        fill_color="rgba(0,0,0,0)",
+        stroke_width=brush_width,
+        stroke_color="#FFFFFF" if brush_action == "Adicionar à silhueta" else "#000000",
+        background_image=canvas_background,
+        background_image_fit="contain",
+        update_streamlit=True,
+        height=canvas_height,
+        width=canvas_width,
+        drawing_mode="freedraw",
+        key=f"silhouette_canvas_{image_id}_{st.session_state[version_key]}",
+        return_image_data=True,
+    )
+    if canvas_result is not None and canvas_result.image_data is not None:
+        try:
+            st.session_state[mask_key] = canvas_image_to_mask(
+                canvas_result.image_data, (image.height, image.width)
+            )
+        except ValueError as exc:
+            st.warning(f"Não foi possível ler o desenho: {exc}")
+
+    mask = st.session_state[mask_key]
+    selected_percent = 100.0 * float(mask.mean())
+    st.caption(f"Área selecionada: {selected_percent:.1f}% da imagem. Ajuste o contorno antes de gerar o modelo.")
+    if not mask.any():
+        st.warning("A silhueta está vazia. Use o pincel branco para marcar o objeto ou detete-o novamente.")
+
+if mode == "Geração completa por IA (Hunyuan3D-2.1)":
+    st.warning(
+        "Hunyuan3D-2.1 está sujeito à licença comunitária da Tencent. A licença exclui União Europeia, "
+        "Reino Unido e Coreia do Sul; produtos com mais de 1 milhão de utilizadores ativos mensais "
+        "precisam de autorização adicional. Consulte a licença antes de usar ou distribuir resultados."
+    )
+
+if st.button("Gerar modelo 3D", type="primary", use_container_width=True):
     try:
-        with st.spinner("A gerar a malha..."):
-            preview=None
-            if mode=="Relevo 2.5D":
-                heights=image_to_heightmap(np.asarray(image),resolution,invert)
-                mesh=build_heightmap_mesh(heights,width,base,relief)
-            elif mode=="Extrusão de silhueta":
-                mask=segment_main_object(image,margin);mesh=build_silhouette_extrusion(mask,width,thickness)
-            elif mode=="Reconstrução própria (profundidade estimada)":
-                mask=segment_main_object(image,margin)
-                preview,cropped=estimate_depth_map(np.asarray(image),mask,resolution,lighting)
-                mesh=build_depth_mesh(preview,cropped,width,thickness)
-            else: mesh=generate_with_ai(image,prompt)
-        st.session_state["mesh"]=mesh;st.session_state["mode"]=mode;st.session_state["depth_preview"]=preview
-        st.success("Modelo gerado.")
-    except AIGenerationNotConfigured as exc: st.info(str(exc))
-    except Exception as exc: st.error(f"Falha ao gerar: {exc}")
-mesh=st.session_state.get("mesh")
+        with st.spinner("A processar a imagem e a construir a malha 3D..."):
+            generated_glb = None
+            if mode == "Relevo 2.5D":
+                heights = image_to_heightmap(np.asarray(image), resolution=resolution, invert=invert)
+                mesh = build_heightmap_mesh(heights, width_mm, base_mm, relief_mm)
+            elif mode == "Extrusão de silhueta":
+                if mask is None or not mask.any():
+                    raise ValueError("A silhueta está vazia. Selecione o objeto antes de continuar.")
+                mesh = build_silhouette_extrusion(mask, width_mm, thickness_mm)
+            elif mode == "Reconstrução própria (profundidade estimada)":
+                if mask is None or not mask.any():
+                    raise ValueError("A silhueta está vazia. Selecione o objeto antes de continuar.")
+                depth_map, cropped_mask = estimate_depth_map(
+                    np.asarray(image), mask, resolution=resolution, lighting_weight=lighting_weight
+                )
+                mesh = build_depth_mesh(depth_map, cropped_mask, width_mm, thickness_mm)
+            else:
+                if mask is None or not mask.any():
+                    raise ValueError("A silhueta está vazia. Selecione o objeto antes de enviar à IA.")
+                cutout = apply_silhouette_alpha(image, mask)
+                mesh, generated_glb = generate(
+                    cutout, api_url=api_url, timeout_seconds=timeout_seconds
+                )
+        st.session_state["generated_mesh"] = mesh
+        st.session_state["generated_glb"] = generated_glb
+        st.session_state["generated_mode"] = mode
+        st.success("Modelo 3D gerado.")
+    except (Hunyuan3DError, ValueError, RuntimeError) as exc:
+        st.error(str(exc))
+    except Exception as exc:
+        st.error(f"Falha ao gerar o modelo: {exc}")
+
+mesh = st.session_state.get("generated_mesh")
 if mesh is not None:
     st.subheader("Pré-visualização 3D")
-    v,f=mesh.vertices,mesh.faces;f=f[:min(len(f),30000)]
-    fig=go.Figure(data=[go.Mesh3d(x=v[:,0],y=v[:,1],z=v[:,2],i=f[:,0],j=f[:,1],k=f[:,2],flatshading=True)])
-    fig.update_layout(scene=dict(aspectmode="data",xaxis_title="X (mm)",yaxis_title="Y (mm)",zaxis_title="Z (mm)"),height=560,margin=dict(l=0,r=0,t=0,b=0))
-    st.plotly_chart(fig,use_container_width=True)
-    preview=st.session_state.get("depth_preview")
-    if preview is not None:
-        st.subheader("Mapa de profundidade")
-        st.image(Image.fromarray(np.uint8(np.clip(preview,0,1)*255)),caption="Branco = maior profundidade relativa.",width=360)
-    st.write({"Modo":st.session_state.get("mode"),"Vértices":len(mesh.vertices),"Triângulos":len(mesh.faces),
-              "Malha fechada":bool(mesh.is_watertight),"Dimensões (mm)":[round(float(x),2) for x in mesh.extents]})
-    st.download_button("Descarregar STL",data=export_stl_bytes(mesh),file_name="3dmodelgenerate.stl",mime="model/stl",type="primary")
+    vertices, faces = mesh.vertices, mesh.faces
+    display_faces = faces[: min(len(faces), 30000)]
+    figure = go.Figure(
+        data=[
+            go.Mesh3d(
+                x=vertices[:, 0], y=vertices[:, 1], z=vertices[:, 2],
+                i=display_faces[:, 0], j=display_faces[:, 1], k=display_faces[:, 2],
+                opacity=1.0, flatshading=True,
+            )
+        ]
+    )
+    figure.update_layout(
+        scene=dict(
+            aspectmode="data",
+            xaxis_title="X (mm)", yaxis_title="Y (mm)", zaxis_title="Z (mm)",
+        ),
+        margin=dict(l=0, r=0, t=0, b=0),
+        height=560,
+    )
+    st.plotly_chart(figure, use_container_width=True)
+    st.write(
+        {
+            "Modo": st.session_state.get("generated_mode", ""),
+            "Vértices": int(len(mesh.vertices)),
+            "Triângulos": int(len(mesh.faces)),
+            "Malha fechada": bool(mesh.is_watertight),
+            "Dimensões (mm)": [round(float(v), 2) for v in mesh.extents],
+        }
+    )
+    st.download_button(
+        "Descarregar STL",
+        data=export_stl_bytes(mesh),
+        file_name="3dmodelgenerate.stl",
+        mime="model/stl",
+        type="primary",
+    )
+    glb_data = st.session_state.get("generated_glb")
+    if glb_data:
+        st.download_button(
+            "Descarregar GLB com materiais e texturas",
+            data=glb_data,
+            file_name="3dmodelgenerate-hunyuan.glb",
+            mime="model/gltf-binary",
+        )
