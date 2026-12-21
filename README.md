@@ -1,103 +1,66 @@
 # 3DModelGenerate
 
-Aplicação Python/Streamlit para transformar imagens 2D em modelos 3D, com exportação STL e suporte a GLB texturizado.
+Aplicação Python/Streamlit para converter fotografias em modelos 3D. O projeto mantém motores opcionais e independentes; esta documentação separa claramente o fluxo clássico sem IA do backend generativo opcional.
 
-## Modos de geração
+## Motores de reconstrução
 
-1. **Relevo 2.5D** — converte tons da imagem em alturas.
-2. **Extrusão de silhueta** — cria um sólido com profundidade constante a partir do contorno.
-3. **Reconstrução própria** — estima uma superfície frontal de profundidade variável e fecha o modelo com traseira e paredes laterais.
-4. **Geração completa por IA** — envia a imagem recortada ao servidor Hunyuan3D-2.1 e recebe uma malha 3D completa.
+### 1. Uma fotografia — heurísticas clássicas
+- Relevo 2.5D por heightmap.
+- Extrusão de silhueta.
+- Profundidade relativa estimada a partir de contorno, distância à borda e luminância.
+- Editor manual de máscara.
+
+Uma imagem única não contém informação suficiente para recuperar de forma inequívoca o verso, cavidades e dimensões reais. O modo de profundidade própria produz uma maquete com hipóteses geométricas, não uma digitalização métrica.
+
+### 2. Várias fotografias — fotogrametria sem IA
+O modo multi-vista usa [COLMAP](https://colmap.github.io/) com características SIFT clássicas, Structure-from-Motion (estimativa das câmaras e pontos esparsos), Multi-View Stereo / PatchMatch e Poisson meshing. Não escolhe descritores neurais, calibração aprendida nem modelos generativos.
+
+O resultado é uma malha densa reconstruída a partir das correspondências reais entre fotografias. A escala absoluta não pode ser inferida apenas pelas imagens; o programa normaliza a maior dimensão para o valor em milímetros indicado pelo utilizador.
+
+**Captura recomendada**
+- 20–80 fotos do mesmo objeto, com bastante sobreposição entre vistas.
+- Cada região do objeto deve aparecer em pelo menos 3 fotografias.
+- Circule o objeto com a câmara e fotografe diferentes alturas e ângulos; não basta girar a câmara no mesmo ponto.
+- Mantenha distância, foco e iluminação relativamente estáveis.
+- Use luz difusa e objetos mate; vidro, superfícies espelhadas, pretas sem textura ou móveis são difíceis.
+- Evite pessoas/objetos em movimento e fundos que mudem entre as fotos.
+
+**Requisitos do COLMAP**
+1. Instale uma versão recente do COLMAP e garanta que o executável `colmap` esteja no PATH.
+2. Para reconstrução densa, use uma build com CUDA compatível. A documentação do COLMAP indica que, sem CUDA, a funcionalidade densa não fica disponível; extração e matching esparsos podem funcionar em CPU, mas são muito mais lentos.
+3. Na aplicação, escolha **Várias fotografias (fotogrametria sem IA)**, carregue as fotos, selecione qualidade e execute.
+4. A aplicação gera STL e PLY. PLY é preferível quando se pretende preservar cores por vértice; STL contém apenas geometria.
+
+Referências oficiais: [COLMAP CLI](https://colmap.github.io/cli.html), [tutorial de reconstrução](https://colmap.github.io/tutorial.html), [FAQ de GPU/CUDA](https://colmap.github.io/faq.html).
+
+### 3. Geração por IA — opcional
+O backend Hunyuan3D-2.1 continua disponível como opção independente. O servidor e os pesos não são instalados automaticamente. Consulte a [licença oficial](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE) e as condições territoriais/comerciais antes de usar.
 
 ## Editor manual de silhueta
+Nos modos de imagem única, GrabCut fornece uma seleção inicial que pode ser corrigida com pincel branco (adicionar) e preto (apagar).
 
-Nos modos que precisam de um objeto isolado, o programa cria uma seleção inicial com OpenCV GrabCut. O utilizador pode editar a máscara diretamente no canvas:
-- pincel branco para acrescentar áreas à silhueta;
-- pincel preto para remover áreas;
-- nova deteção automática;
-- limpar e desenhar uma máscara do zero.
-
-A máscara editada é redimensionada para a resolução original. No modo de IA, é aplicada como canal alfa PNG para que o modelo receba o objeto recortado, em vez do fundo da fotografia.
-
-## Reconstrução própria
-
-O motor clássico combina:
-- GrabCut para segmentar o objeto;
-- transformada de distância como prior de volume aproximadamente convexo;
-- luminância LAB como pista fraca de iluminação;
-- filtro bilateral para suavizar ruído preservando contornos;
-- triangulação da frente, traseira plana e paredes laterais fechadas.
-
-A profundidade é **relativa/estimada**, não métrica. Uma única fotografia não revela escala real, verso ou cavidades. A luminância depende também da cor/material e da iluminação. Para obter uma geometria oculta mais plausível, use o motor de IA ou forneça várias vistas quando o backend as suportar.
-
-## Motor de IA: Hunyuan3D-2.1
-
-O projeto integra o endpoint oficial HTTP do Hunyuan3D-2.1. O servidor de IA executa separadamente do Streamlit:
-- o 3DModelGenerate envia PNG RGBA em base64 para `POST /generate`;
-- recebe o GLB gerado;
-- guarda o GLB original para download, preservando materiais/texturas;
-- converte a geometria para STL, que não preserva cor nem textura.
-
-### Iniciar o servidor Hunyuan3D
-
-O modelo e os pesos não são incluídos neste repositório. Siga as instruções oficiais para instalar o ambiente Hunyuan3D-2.1 e aceitar os termos da licença:
-
-- [Repositório oficial e instalação](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1)
-- [API oficial](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/API_DOCUMENTATION.md)
-- [Licença Tencent Hunyuan 3D 2.1](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE)
-
-Depois de instalar as dependências e pesos do Hunyuan3D no ambiente separado, inicie a API oficial, por exemplo:
-
-```bash
-python api_server.py --host 127.0.0.1 --port 8081 --model_path tencent/Hunyuan3D-2.1 --subfolder hunyuan3d-dit-v2-1 --device cuda --low_vram_mode
-```
-
-O servidor documenta `GET /health` e `POST /generate`. Mantenha-o em localhost ou numa rede privada protegida: não exponha diretamente a API oficial à Internet pública sem adicionar autenticação e controlo de acesso.
-
-**Hardware:** o README oficial indica aproximadamente 10 GB de VRAM para geração de forma, 21 GB para geração de textura e 29 GB para forma + textura. Os requisitos reais variam com GPU, resolução e configuração. Para máquinas sem GPU compatível, execute o servidor num computador/servidor GPU separado e aponte a aplicação para esse endereço privado.
-
-Configure o endereço da API, se necessário:
-
-```bash
-# Linux/macOS
-export HUNYUAN3D_API_URL=http://127.0.0.1:8081
-
-# PowerShell
-$env:HUNYUAN3D_API_URL = "http://127.0.0.1:8081"
-```
-
-Também é possível informar o URL no painel do modo de IA. Use **Testar ligação ao servidor de IA** antes de iniciar uma geração.
-
-### Licença do modelo — atenção
-
-Hunyuan3D-2.1 usa a Tencent Hunyuan 3D 2.1 Community License, não uma licença MIT/Apache. A licença exclui o território da União Europeia, Reino Unido e Coreia do Sul; também exige autorização adicional da Tencent para produtos/serviços acima de 1 milhão de utilizadores ativos mensais, e impõe regras sobre distribuição e uso dos outputs. Leia a licença oficial e confirme que o local e o uso pretendido são elegíveis antes de executar, oferecer ou distribuir o serviço. O utilizador é responsável pelos direitos e pelo uso dos modelos gerados.
-
-## Instalação do 3DModelGenerate
-
-Requer Python 3.10 ou superior.
+## Instalação
+Requer Python 3.10 ou superior. Instale as dependências:
 
 ```bash
 python -m venv .venv
-# Windows PowerShell
-.venv\\Scripts\\Activate.ps1
-# macOS/Linux
-source .venv/bin/activate
-
+# Windows PowerShell: .venv\\Scripts\\Activate.ps1
+# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-```
-
-## Executar
-
-```bash
 streamlit run app/main.py
 ```
 
-## Testes
+O COLMAP é uma aplicação externa e não é instalado pelo pip. Pode ser indicada a localização do executável no painel. Para definir por variável de ambiente:
+```bash
+export COLMAP_EXECUTABLE=/caminho/para/colmap
+```
 
+## Testes
 ```bash
 pytest -q
 ```
 
-## Referência arquitetural
-
-[Bingeljell/image-to-3dlab](https://github.com/Bingeljell/image-to-3dlab) foi consultado como referência para separar interface e motores de geração. Este repositório implementa a sua própria heurística de profundidade e um cliente HTTP para o backend Hunyuan3D; não incorpora código, pesos ou modelos do projeto de referência.
+## Exportação
+- STL: geometria triangular, sem cor/textura.
+- PLY: pode guardar cores por vértice da fotogrametria.
+- GLB: disponível no backend Hunyuan3D quando o servidor de IA devolve esse formato.

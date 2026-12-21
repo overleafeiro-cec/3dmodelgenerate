@@ -11,6 +11,7 @@ from PIL import Image
 from streamlit_drawable_canvas import st_canvas
 
 from core.depth_estimation import estimate_depth_map
+from core.photogrammetry import PhotogrammetryError, reconstruct_with_colmap
 from core.segmentation import segment_main_object
 from core.silhouette_editor import (
     apply_silhouette_alpha,
@@ -29,11 +30,125 @@ from geometry.mesh_builder import (
 
 st.set_page_config(page_title="3DModelGenerate", page_icon="🧊", layout="wide")
 st.title("3DModelGenerate")
-st.caption("Converta uma imagem 2D em relevo, numa malha reconstruída ou num objeto 3D gerado por IA.")
+st.caption("Reconstrução geométrica clássica, fotogrametria multi-vista e exportação para impressão 3D.")
 
-uploaded = st.file_uploader("Selecione uma imagem", type=["png", "jpg", "jpeg"])
+workflow = st.radio(
+    "Escolha o tipo de reconstrução",
+    ["Uma fotografia", "Várias fotografias (fotogrametria sem IA)"],
+    horizontal=True,
+)
+
+if workflow == "Várias fotografias (fotogrametria sem IA)":
+    st.header("Fotogrametria clássica — COLMAP + SIFT + MVS")
+    st.write(
+        "Carregue várias fotografias do mesmo objeto, tiradas de posições diferentes. "
+        "O COLMAP estima as posições das câmaras, combina pontos correspondentes e cria uma malha densa."
+    )
+    photo_files = st.file_uploader(
+        "Fotografias do objeto (JPG, PNG)",
+        type=["jpg", "jpeg", "png"],
+        accept_multiple_files=True,
+        key="photogrammetry_uploads",
+    )
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        colmap_executable = st.text_input(
+            "Executável COLMAP",
+            value=os.getenv("COLMAP_EXECUTABLE", "colmap"),
+            help="Use 'colmap' se estiver no PATH, ou informe o caminho completo.",
+        )
+        quality = st.selectbox("Qualidade", ["MEDIUM", "HIGH", "LOW", "EXTREME"], index=1)
+    with col2:
+        target_dimension = st.slider("Dimensão máxima do modelo (mm)", 20, 300, 100)
+        use_gpu = st.checkbox("Usar CUDA/GPU", value=True)
+    with col3:
+        timeout_minutes = st.slider("Tempo limite (minutos)", 10, 240, 120, 10)
+        st.metric("Fotografias carregadas", len(photo_files) if photo_files else 0)
+
+    st.info(
+        "Captura recomendada: 20–80 fotos, objeto visível em pelo menos 3 vistas, "
+        "sobreposição elevada entre imagens, foco nítido e iluminação constante. "
+        "Mova a câmara à volta do objeto (não apenas a rode no mesmo ponto). "
+        "Use superfícies mate; objetos transparentes ou muito brilhantes são difíceis."
+    )
+    if not use_gpu:
+        st.warning(
+            "O modo CPU pode calcular as etapas esparsas, mas a reconstrução densa PatchMatch "
+            "do COLMAP normalmente exige uma build com CUDA. A qualidade e a disponibilidade podem ser limitadas."
+        )
+
+    if st.button("Reconstruir a partir das fotografias", type="primary", use_container_width=True):
+        if not photo_files or len(photo_files) < 3:
+            st.error("Selecione pelo menos 3 fotografias diferentes.")
+        else:
+            input_images = [(item.name, item.getvalue()) for item in photo_files]
+            try:
+                with st.spinner(
+                    "A executar SIFT, estimativa das câmaras, estéreo multi-vista e construção da malha. "
+                    "Este processo pode demorar."
+                ):
+                    mesh, ply_bytes, reconstruction_log = reconstruct_with_colmap(
+                        input_images,
+                        colmap_executable=colmap_executable,
+                        quality=quality,
+                        target_max_dimension_mm=float(target_dimension),
+                        use_gpu=use_gpu,
+                        timeout_seconds=int(timeout_minutes * 60),
+                    )
+                st.session_state["photogrammetry_mesh"] = mesh
+                st.session_state["photogrammetry_ply"] = ply_bytes
+                st.session_state["photogrammetry_summary"] = reconstruction_log
+                st.success("Reconstrução multi-vista concluída.")
+            except PhotogrammetryError as exc:
+                st.error(str(exc))
+            except Exception as exc:
+                st.error(f"Falha inesperada na fotogrametria: {exc}")
+
+    reconstructed = st.session_state.get("photogrammetry_mesh")
+    if reconstructed is not None:
+        st.subheader("Modelo reconstruído")
+        vertices, faces = reconstructed.vertices, reconstructed.faces
+        display_faces = faces[: min(len(faces), 50000)]
+        figure = go.Figure(
+            data=[
+                go.Mesh3d(
+                    x=vertices[:, 0], y=vertices[:, 1], z=vertices[:, 2],
+                    i=display_faces[:, 0], j=display_faces[:, 1], k=display_faces[:, 2],
+                    flatshading=True,
+                )
+            ]
+        )
+        figure.update_layout(
+            scene=dict(aspectmode="data", xaxis_title="X (mm)", yaxis_title="Y (mm)", zaxis_title="Z (mm)"),
+            height=600, margin=dict(l=0, r=0, t=0, b=0),
+        )
+        st.plotly_chart(figure, use_container_width=True)
+        st.write({
+            "Vértices": int(len(reconstructed.vertices)),
+            "Faces": int(len(reconstructed.faces)),
+            "Malha fechada": bool(reconstructed.is_watertight),
+            "Dimensões (mm)": [round(float(value), 2) for value in reconstructed.extents],
+        })
+        st.download_button(
+            "Descarregar STL",
+            data=export_stl_bytes(reconstructed),
+            file_name="3dmodelgenerate-photogrammetry.stl",
+            mime="model/stl",
+            type="primary",
+        )
+        st.download_button(
+            "Descarregar PLY",
+            data=st.session_state["photogrammetry_ply"],
+            file_name="3dmodelgenerate-photogrammetry.ply",
+            mime="application/octet-stream",
+        )
+        with st.expander("Resumo e registo técnico da reconstrução"):
+            st.code(st.session_state["photogrammetry_summary"])
+    st.stop()
+
+uploaded = st.file_uploader("Selecione uma imagem", type=["png", "jpg", "jpeg"], key="single_image_upload")
 if uploaded is None:
-    st.info("Carregue uma imagem para começar.")
+    st.info("Carregue uma imagem para começar ou selecione a fotogrametria multi-vista.")
     st.stop()
 
 try:
