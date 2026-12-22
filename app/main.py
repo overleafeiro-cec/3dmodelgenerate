@@ -7,7 +7,7 @@ import os
 import numpy as np
 import plotly.graph_objects as go
 import streamlit as st
-from PIL import Image
+from PIL import Image, ImageOps
 from streamlit_drawable_canvas import st_canvas
 
 from core.depth_estimation import estimate_depth_map
@@ -51,6 +51,135 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
         accept_multiple_files=True,
         key="photogrammetry_uploads",
     )
+
+    # Initialize one independent, editable foreground mask for every uploaded view.
+    photo_records = []
+    for index, item in enumerate(photo_files or []):
+        content = item.getvalue()
+        digest = hashlib.sha256(content).hexdigest()[:16]
+        try:
+            oriented = ImageOps.exif_transpose(Image.open(io.BytesIO(content))).convert("RGB")
+        except Exception as exc:
+            st.error(f"Não foi possível abrir '{item.name}': {exc}")
+            continue
+        mask_state_key = f"multiview_mask_{digest}"
+        note_state_key = f"multiview_mask_note_{digest}"
+        version_state_key = f"multiview_mask_version_{digest}"
+        if mask_state_key not in st.session_state:
+            try:
+                st.session_state[mask_state_key] = segment_main_object(oriented)
+                st.session_state[note_state_key] = "Máscara inicial criada automaticamente com GrabCut."
+            except Exception as exc:
+                st.session_state[mask_state_key] = np.zeros((oriented.height, oriented.width), dtype=bool)
+                st.session_state[note_state_key] = (
+                    f"Seleção automática falhou: {exc}. Use o pincel branco para marcar o objeto."
+                )
+        st.session_state.setdefault(version_state_key, 0)
+        photo_records.append({
+            "index": index,
+            "name": item.name,
+            "content": content,
+            "digest": digest,
+            "image": oriented,
+            "mask_key": mask_state_key,
+            "note_key": note_state_key,
+            "version_key": version_state_key,
+        })
+
+    if photo_records:
+        st.subheader("Remoção de fundo e máscaras por fotografia")
+        st.write(
+            "O GrabCut cria uma seleção inicial independente para cada vista. "
+            "Escolha uma fotografia, corrija o contorno com o pincel e repita nas restantes."
+        )
+        valid_mask_count = sum(
+            1 for record in photo_records
+            if 0.002 <= float(np.asarray(st.session_state[record["mask_key"]]).mean()) <= 0.998
+        )
+        st.metric("Máscaras com seleção válida", f"{valid_mask_count}/{len(photo_records)}")
+        selected_photo = st.selectbox(
+            "Fotografia para revisar",
+            options=list(range(len(photo_records))),
+            format_func=lambda i: (
+                f"{i + 1}/{len(photo_records)} — {photo_records[i]['name']} "
+                f"({100.0 * float(np.asarray(st.session_state[photo_records[i]['mask_key']]).mean()):.1f}% selecionado)"
+            ),
+            key="multiview_selected_photo",
+        )
+        record = photo_records[selected_photo]
+        current_mask = np.asarray(st.session_state[record["mask_key"]]).astype(bool)
+        preview_col, mask_col = st.columns(2)
+        with preview_col:
+            st.image(record["image"], caption="Fotografia original", use_container_width=True)
+        with mask_col:
+            st.image(
+                mask_to_canvas_image(current_mask, max_side=520),
+                caption="Máscara atual: branco = objeto, preto = fundo",
+                use_container_width=True,
+            )
+        st.caption(st.session_state[record["note_key"]])
+        auto_col, reset_col = st.columns(2)
+        if auto_col.button("Detectar novamente nesta foto", use_container_width=True, key=f"redo_{record['digest']}"):
+            try:
+                st.session_state[record["mask_key"]] = segment_main_object(record["image"])
+                st.session_state[record["note_key"]] = "Máscara automática recalculada."
+            except Exception as exc:
+                st.session_state[record["note_key"]] = f"Falha na seleção automática: {exc}"
+                st.error(str(exc))
+            st.session_state[record["version_key"]] += 1
+            st.rerun()
+        if reset_col.button("Limpar máscara desta foto", use_container_width=True, key=f"clear_{record['digest']}"):
+            st.session_state[record["mask_key"]] = np.zeros(
+                (record["image"].height, record["image"].width), dtype=bool
+            )
+            st.session_state[record["note_key"]] = "Máscara limpa; pinte o objeto de branco."
+            st.session_state[record["version_key"]] += 1
+            st.rerun()
+
+        brush_col, size_col = st.columns([1, 1])
+        with brush_col:
+            brush_action = st.radio(
+                "Pincel",
+                ["Adicionar objeto", "Remover fundo"],
+                horizontal=True,
+                key=f"multiview_brush_action_{record['digest']}",
+            )
+        with size_col:
+            multiview_brush_width = st.slider(
+                "Espessura do pincel",
+                2, 72, 18, 1,
+                key=f"multiview_brush_width_{record['digest']}",
+            )
+        mask_canvas = mask_to_canvas_image(current_mask, max_side=720)
+        canvas_result = st_canvas(
+            fill_color="rgba(0,0,0,0)",
+            stroke_width=multiview_brush_width,
+            stroke_color="#FFFFFF" if brush_action == "Adicionar objeto" else "#000000",
+            background_image=mask_canvas,
+            background_image_fit="contain",
+            update_streamlit=True,
+            height=mask_canvas.height,
+            width=mask_canvas.width,
+            drawing_mode="freedraw",
+            key=f"multiview_mask_canvas_{record['digest']}_{st.session_state[record['version_key']]}",
+            return_image_data=True,
+        )
+        if canvas_result is not None and canvas_result.image_data is not None:
+            try:
+                edited_mask = canvas_image_to_mask(
+                    canvas_result.image_data,
+                    (record["image"].height, record["image"].width),
+                )
+                st.session_state[record["mask_key"]] = edited_mask
+            except ValueError as exc:
+                st.warning(f"Não foi possível aplicar a edição: {exc}")
+
+        st.caption(
+            "Revise todas as imagens usando o seletor acima. Máscaras quase vazias ou que cobrem "
+            "praticamente a fotografia inteira impedem a reconstrução."
+        )
+    else:
+        st.info("Carregue pelo menos 3 fotografias para criar e revisar as máscaras individuais.")
     col1, col2, col3 = st.columns(3)
     with col1:
         colmap_executable = st.text_input(
@@ -70,7 +199,8 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
         "Captura recomendada: 20–80 fotos, objeto visível em pelo menos 3 vistas, "
         "sobreposição elevada entre imagens, foco nítido e iluminação constante. "
         "Mova a câmara à volta do objeto (não apenas a rode no mesmo ponto). "
-        "Use superfícies mate; objetos transparentes ou muito brilhantes são difíceis."
+        "Corrija uma máscara em cada foto. O fundo é substituído por uma cor neutra "
+        "nas imagens usadas pelo estéreo denso; objetos transparentes ou muito brilhantes continuam difíceis."
     )
     if not use_gpu:
         st.warning(
@@ -81,8 +211,24 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
     if st.button("Reconstruir a partir das fotografias", type="primary", use_container_width=True):
         if not photo_files or len(photo_files) < 3:
             st.error("Selecione pelo menos 3 fotografias diferentes.")
+        elif len(photo_records) != len(photo_files):
+            st.error("Uma ou mais fotografias não puderam ser abertas. Remova-as e carregue novamente.")
         else:
             input_images = [(item.name, item.getvalue()) for item in photo_files]
+            input_masks = [
+                np.asarray(st.session_state[record["mask_key"]]).astype(bool)
+                for record in photo_records
+            ]
+            invalid_masks = [
+                record["name"] for record, mask_array in zip(photo_records, input_masks)
+                if float(mask_array.mean()) < 0.002 or float(mask_array.mean()) > 0.998
+            ]
+            if invalid_masks:
+                st.error(
+                    "Corrija as máscaras antes da reconstrução. Seleção inválida em: "
+                    + ", ".join(invalid_masks)
+                )
+                st.stop()
             try:
                 with st.spinner(
                     "A executar SIFT, estimativa das câmaras, estéreo multi-vista e construção da malha. "
@@ -95,6 +241,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
                         target_max_dimension_mm=float(target_dimension),
                         use_gpu=use_gpu,
                         timeout_seconds=int(timeout_minutes * 60),
+                        masks=input_masks,
                     )
                 st.session_state["photogrammetry_mesh"] = mesh
                 st.session_state["photogrammetry_ply"] = ply_bytes
