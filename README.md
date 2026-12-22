@@ -56,6 +56,9 @@ Referências oficiais: [COLMAP CLI](https://colmap.github.io/cli.html), [tutoria
 ### 3. Geração por IA — opcional
 O backend Hunyuan3D-2.1 continua disponível como opção independente. O servidor e os pesos não são instalados automaticamente. Consulte a [licença oficial](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE) e as condições territoriais/comerciais antes de usar.
 
+### 4. Hunyuan3D-2mini-Turbo — CPU (experimental)
+O aplicativo também pode enviar imagens para o adaptador HTTP local do pacote Hunyuan3D Mini CPU. Esse backend usa ONNX Runtime com CPUExecutionProvider, gera geometria GLB sem texturas PBR e foi preparado para execução sequencial em máquinas com pouca memória. O modo Mini usa por padrão http://127.0.0.1:8082; inicie o serviço com Run-Mini-API.ps1 no pacote Mini. O serviço e os pesos são instalados separadamente e não são incluídos no repositório do 3DModelGenerate. Em computadores com 4 GB de RAM, o uso de arquivo de paginação pode ser extremamente lento e não garante que a geração termine.
+
 ## Editor manual de silhueta
 Nos modos de imagem única, escolha primeiro uma região de interesse por meio dos intervalos X/Y; a seleção automática e o pincel ficam limitados a essa região. GrabCut fornece uma seleção inicial que pode ser corrigida com pincel branco (adicionar) e preto (apagar). Depois de pintar, clique em **Salvar edição da silhueta** antes de gerar o modelo.
 
