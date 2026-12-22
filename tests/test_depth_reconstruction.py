@@ -31,3 +31,16 @@ def test_empty_mask_rejected():
     try: estimate_depth_map(rgb,np.zeros(rgb.shape[:2],bool))
     except ValueError: pass
     else: raise AssertionError("empty mask should fail")
+
+
+def test_depth_mesh_preserves_wide_object_bounds_at_higher_resolution():
+    h, w = 240, 320
+    yy, xx = np.mgrid[:h, :w]
+    mask = (((xx - 160) / 145) ** 2 + ((yy - 120) / 105) ** 2) <= 1
+    depth = np.full((h, w), 0.55, dtype=np.float32)
+    mesh = build_depth_mesh(depth, mask, width_mm=120, thickness_mm=20)
+    assert mesh.is_watertight
+    assert mesh.extents[0] > 105
+    assert mesh.extents[1] > 75
+    assert mesh.bounds[0, 0] >= -1e-6
+    assert mesh.bounds[1, 0] <= 120 + 1e-6

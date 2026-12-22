@@ -43,28 +43,124 @@ def build_silhouette_extrusion(mask: np.ndarray,width_mm: float=100.0,thickness_
         j=(i+1)%n;faces.extend(([i,j,j+n],[i,j+n,i+n]))
     mesh=trimesh.Trimesh(vertices=vertices,faces=np.asarray(faces),process=True);trimesh.repair.fix_normals(mesh);return mesh
 
-def build_depth_mesh(depth_map: np.ndarray,mask: np.ndarray,width_mm: float=100.0,thickness_mm: float=20.0,min_surface_mm: float=0.8) -> trimesh.Trimesh:
-    """Cria frente de profundidade variável, traseira plana e laterais fechadas."""
-    if width_mm<=0 or thickness_mm<=min_surface_mm or min_surface_mm<=0: raise ValueError("Dimensões de profundidade inválidas.")
-    depth,binary=np.asarray(depth_map,dtype=float),np.asarray(mask).astype(bool)
-    if depth.ndim!=2 or depth.shape!=binary.shape or not binary.any(): raise ValueError("Mapa/máscara inválidos.")
-    h,w=binary.shape;binary=cv2.morphologyEx(binary.astype(np.uint8),cv2.MORPH_CLOSE,np.ones((3,3),np.uint8))
-    flood=binary.copy();buf=np.zeros((h+2,w+2),np.uint8);cv2.floodFill(flood,buf,(0,0),1);binary=(binary|(flood==0).astype(np.uint8)).astype(bool)
-    cells=binary[:-1,:-1]&binary[1:,:-1]&binary[1:,1:]&binary[:-1,1:];rr,cc=np.where(cells)
-    if len(rr)==0: raise ValueError("Máscara demasiado fina para formar uma superfície.")
-    used=np.zeros_like(binary);used[rr,cc]=1;used[rr+1,cc]=1;used[rr+1,cc+1]=1;used[rr,cc+1]=1
-    py,px=np.where(used);index=np.full(binary.shape,-1,np.int64);index[py,px]=np.arange(len(px))
-    a=index[rr,cc];b=index[rr+1,cc];c=index[rr+1,cc+1];d=index[rr,cc+1];top=np.vstack((np.column_stack((a,b,c)),np.column_stack((a,c,d))))
-    yspan=width_mm*(h-1)/max(1,w-1);x=px*width_mm/max(1,w-1);y=(h-1-py)*yspan/max(1,h-1)
-    z=min_surface_mm+np.clip(np.nan_to_num(depth[py,px],nan=0,posinf=1,neginf=0),0,1)*(thickness_mm-min_surface_mm)
-    front=np.column_stack((x,y,z));rear=np.column_stack((x,y,np.zeros_like(z)));n=len(front)
-    directed=np.vstack((top[:,[0,1]],top[:,[1,2]],top[:,[2,0]]));_,first,count=np.unique(np.sort(directed,axis=1),axis=0,return_index=True,return_counts=True)
-    edges=directed[first[count==1]];sides=[]
-    for start,end in edges:
-        sides.extend(([start,end,end+n],[start,end+n,start+n]))
-    mesh=trimesh.Trimesh(vertices=np.vstack((front,rear)),faces=np.vstack((top,top[:,::-1]+n,np.asarray(sides,dtype=np.int64))),process=True)
-    mesh.remove_unreferenced_vertices();trimesh.repair.fix_normals(mesh)
-    if mesh.is_empty or not mesh.is_watertight: raise RuntimeError("A malha não ficou fechada; tente outra imagem.")
+def build_depth_mesh(
+    depth_map: np.ndarray,
+    mask: np.ndarray,
+    width_mm: float = 100.0,
+    thickness_mm: float = 20.0,
+    min_surface_mm: float = 0.8,
+) -> trimesh.Trimesh:
+    """Build a watertight depth surface while keeping the complete masked bounds.
+
+    Exposed grid edges are detected from neighboring active cells instead of
+    sorting every triangle edge with np.unique. This cuts memory/time sharply
+    at higher resolutions and keeps the full foreground silhouette.
+    """
+    if width_mm <= 0 or thickness_mm <= min_surface_mm or min_surface_mm <= 0:
+        raise ValueError("Dimensões de profundidade inválidas.")
+    depth = np.asarray(depth_map, dtype=np.float32)
+    binary = np.asarray(mask).astype(bool)
+    if depth.ndim != 2 or depth.shape != binary.shape or not binary.any():
+        raise ValueError("Mapa/máscara inválidos.")
+    h, w = binary.shape
+    if h < 2 or w < 2:
+        raise ValueError("A máscara precisa ter pelo menos 2 × 2 pixels.")
+
+    binary = cv2.morphologyEx(
+        binary.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)
+    )
+    flood = binary.copy()
+    buffer = np.zeros((h + 2, w + 2), np.uint8)
+    cv2.floodFill(flood, buffer, (0, 0), 1)
+    binary = (binary | (flood == 0).astype(np.uint8)).astype(bool)
+
+    cells = binary[:-1, :-1] & binary[1:, :-1] & binary[1:, 1:] & binary[:-1, 1:]
+    rr, cc = np.where(cells)
+    if rr.size == 0:
+        raise ValueError("Máscara demasiado fina para formar uma superfície.")
+
+    used = np.zeros((h, w), dtype=bool)
+    used[rr, cc] = True
+    used[rr + 1, cc] = True
+    used[rr + 1, cc + 1] = True
+    used[rr, cc + 1] = True
+    py, px = np.where(used)
+    index = np.full((h, w), -1, dtype=np.int32)
+    index[py, px] = np.arange(px.size, dtype=np.int32)
+
+    a = index[rr, cc]
+    b = index[rr + 1, cc]
+    c = index[rr + 1, cc + 1]
+    d = index[rr, cc + 1]
+    top_faces = np.vstack((
+        np.column_stack((a, b, c)),
+        np.column_stack((a, c, d)),
+    )).astype(np.int32, copy=False)
+
+    y_span = width_mm * (h - 1) / max(1, w - 1)
+    x = px.astype(np.float64) * width_mm / max(1, w - 1)
+    y = (h - 1 - py.astype(np.float64)) * y_span / max(1, h - 1)
+    z_values = min_surface_mm + np.clip(
+        np.nan_to_num(depth[py, px], nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0
+    ) * (thickness_mm - min_surface_mm)
+    front = np.column_stack((x, y, z_values))
+    rear = np.column_stack((x, y, np.zeros_like(z_values)))
+    vertex_count = len(front)
+
+    has_top = np.zeros_like(cells)
+    has_top[1:, :] = cells[:-1, :]
+    has_bottom = np.zeros_like(cells)
+    has_bottom[:-1, :] = cells[1:, :]
+    has_left = np.zeros_like(cells)
+    has_left[:, 1:] = cells[:, :-1]
+    has_right = np.zeros_like(cells)
+    has_right[:, :-1] = cells[:, 1:]
+
+    edges = []
+    # Directions follow the winding of the front surface.
+    edge_specs = (
+        (cells & ~has_top, lambda r, col: (index[r, col + 1], index[r, col])),
+        (cells & ~has_bottom, lambda r, col: (index[r + 1, col], index[r + 1, col + 1])),
+        (cells & ~has_left, lambda r, col: (index[r, col], index[r + 1, col])),
+        (cells & ~has_right, lambda r, col: (index[r + 1, col + 1], index[r, col + 1])),
+    )
+    for boundary, endpoints in edge_specs:
+        edge_rows, edge_cols = np.where(boundary)
+        if edge_rows.size:
+            edge_start, edge_end = endpoints(edge_rows, edge_cols)
+            edges.append(np.column_stack((edge_start, edge_end)).astype(np.int32, copy=False))
+
+    boundary_edges = np.vstack(edges) if edges else np.empty((0, 2), dtype=np.int32)
+    if boundary_edges.size:
+        side_faces = np.vstack((
+            np.column_stack((
+                boundary_edges[:, 0],
+                boundary_edges[:, 1],
+                boundary_edges[:, 1] + vertex_count,
+            )),
+            np.column_stack((
+                boundary_edges[:, 0],
+                boundary_edges[:, 1] + vertex_count,
+                boundary_edges[:, 0] + vertex_count,
+            )),
+        )).astype(np.int32, copy=False)
+    else:
+        side_faces = np.empty((0, 3), dtype=np.int32)
+
+    faces = np.vstack((
+        top_faces,
+        top_faces[:, ::-1] + vertex_count,
+        side_faces,
+    ))
+    mesh = trimesh.Trimesh(
+        vertices=np.vstack((front, rear)),
+        faces=faces,
+        process=True,
+    )
+    mesh.remove_unreferenced_vertices()
+    trimesh.repair.fix_normals(mesh)
+    if mesh.is_empty or not mesh.is_watertight:
+        raise RuntimeError("A malha não ficou fechada; tente outra máscara ou reduza a resolução.")
     return mesh
 
 def image_to_heightmap(image: np.ndarray,resolution: int=160,invert: bool=False) -> np.ndarray:
@@ -72,7 +168,7 @@ def image_to_heightmap(image: np.ndarray,resolution: int=160,invert: bool=False)
     if arr.ndim==3: gray=cv2.cvtColor(arr.astype(np.uint8),cv2.COLOR_RGB2GRAY)
     elif arr.ndim==2: gray=arr.astype(np.uint8)
     else: raise ValueError("Formato de imagem não suportado.")
-    if not 16<=resolution<=512: raise ValueError("Resolução deve estar entre 16 e 512.")
+    if not 16<=resolution<=768: raise ValueError("Resolução deve estar entre 16 e 768.")
     h,w=gray.shape;nw=min(resolution,w);nh=max(2,round(h*nw/w))
     if nh>resolution: nh=resolution;nw=max(2,round(w*nh/h))
     values=cv2.resize(gray,(nw,nh),interpolation=cv2.INTER_AREA).astype(float)/255

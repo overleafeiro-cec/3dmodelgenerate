@@ -19,7 +19,12 @@ from PIL import Image, ImageOps
 from streamlit_drawable_canvas import st_canvas
 
 from core.depth_estimation import estimate_depth_map
-from core.face_model import estimate_face_depth_map, render_landmark_preview
+from core.face_model import (
+    DEFAULT_FACE_LANDMARKS,
+    detect_face_landmarks,
+    estimate_face_depth_map,
+    render_landmark_preview,
+)
 from core.photogrammetry import PhotogrammetryError, reconstruct_with_colmap
 from core.segmentation import segment_main_object
 from core.silhouette_editor import (
@@ -127,16 +132,16 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
         st.session_state.setdefault(draft_key, current_mask.copy())
         preview_col, mask_col = st.columns(2)
         with preview_col:
-            st.image(record["image"], caption="Fotografia original", use_container_width=True)
+            st.image(record["image"], caption="Fotografia original", width="stretch")
         with mask_col:
             st.image(
                 mask_to_canvas_image(current_mask, max_side=520),
                 caption="Máscara atual: branco = objeto, preto = fundo",
-                use_container_width=True,
+                width="stretch",
             )
         st.caption(st.session_state[record["note_key"]])
         auto_col, reset_col = st.columns(2)
-        if auto_col.button("Detectar novamente nesta foto", use_container_width=True, key=f"redo_{record['digest']}"):
+        if auto_col.button("Detectar novamente nesta foto", width="stretch", key=f"redo_{record['digest']}"):
             try:
                 st.session_state[record["mask_key"]] = segment_main_object(record["image"])
                 st.session_state[record["note_key"]] = "Máscara automática recalculada."
@@ -145,7 +150,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
                 st.error(str(exc))
             st.session_state[record["version_key"]] += 1
             st.rerun()
-        if reset_col.button("Limpar máscara desta foto", use_container_width=True, key=f"clear_{record['digest']}"):
+        if reset_col.button("Limpar máscara desta foto", width="stretch", key=f"clear_{record['digest']}"):
             st.session_state[record["mask_key"]] = np.zeros(
                 (record["image"].height, record["image"].width), dtype=bool
             )
@@ -203,7 +208,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
             "Salvar edição desta máscara",
             type="secondary",
             disabled=not has_pending_edits,
-            use_container_width=True,
+            width="stretch",
             key=f"save_multiview_mask_{record['digest']}_{st.session_state[record['version_key']]}",
         ):
             st.session_state[record["mask_key"]] = draft_mask.copy()
@@ -245,7 +250,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
             "do COLMAP normalmente exige uma build com CUDA. A qualidade e a disponibilidade podem ser limitadas."
         )
 
-    if st.button("Reconstruir a partir das fotografias", type="primary", use_container_width=True):
+    if st.button("Reconstruir a partir das fotografias", type="primary", width="stretch"):
         if not photo_files or len(photo_files) < 3:
             st.error("Selecione pelo menos 3 fotografias diferentes.")
         elif len(photo_records) != len(photo_files):
@@ -308,7 +313,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
             scene=dict(aspectmode="data", xaxis_title="X (mm)", yaxis_title="Y (mm)", zaxis_title="Z (mm)"),
             height=600, margin=dict(l=0, r=0, t=0, b=0),
         )
-        st.plotly_chart(figure, use_container_width=True)
+        st.plotly_chart(figure, width="stretch")
         st.write({
             "Vértices": int(len(reconstructed.vertices)),
             "Faces": int(len(reconstructed.faces)),
@@ -362,7 +367,9 @@ if st.session_state.get("active_image_id") != image_id:
 
 left, right = st.columns([1, 1])
 with left:
-    st.image(image, caption="Imagem original", use_container_width=True)
+    # This slot is replaced by the point overlay while editing a face.
+    face_preview_slot = st.empty()
+    face_preview_slot.image(image, caption="Imagem original", width="stretch")
 
 face_landmarks = None
 with right:
@@ -381,46 +388,24 @@ with right:
     if mode == "Relevo 2.5D":
         base_mm = st.slider("Espessura da base (mm)", 1.0, 10.0, 2.0, 0.5)
         relief_mm = st.slider("Altura máxima do relevo (mm)", 0.0, 30.0, 8.0, 0.5)
-        resolution = st.slider("Resolução da malha", 32, 256, 128, 16)
+        resolution = st.slider("Resolução da malha", 32, 768, 256, 32)
         invert = st.checkbox("Inverter alturas (escuro mais alto)", value=False)
     elif mode == "Extrusão de silhueta":
         thickness_mm = st.slider("Profundidade da extrusão (mm)", 2.0, 40.0, 10.0, 1.0)
     elif mode == "Reconstrução própria (profundidade estimada)":
         thickness_mm = st.slider("Profundidade máxima estimada (mm)", 4.0, 60.0, 20.0, 1.0)
-        resolution = st.slider("Resolução da reconstrução", 48, 256, 160, 16)
-        lighting_weight = st.slider("Peso da iluminação na estimativa", 0.0, 0.85, 0.35, 0.05)
+        resolution = st.slider("Resolução da reconstrução", 64, 768, 384, 32)
+        lighting_weight = st.slider("Peso da iluminação na estimativa", 0.0, 0.85, 0.30, 0.05)
         detail_strength = st.slider("Realce de detalhes locais", 0.0, 0.40, 0.12, 0.02)
     elif mode == "Rosto humano (guiado, sem IA)":
         thickness_mm = st.slider("Profundidade máxima do relevo facial (mm)", 10.0, 60.0, 28.0, 1.0)
-        resolution = st.slider("Resolução da superfície facial", 96, 384, 256, 16)
-        detail_strength = st.slider("Detalhes fotográficos", 0.0, 0.30, 0.10, 0.01)
+        resolution = st.slider("Resolução da superfície facial", 128, 768, 512, 32)
+        detail_strength = st.slider("Detalhes fotográficos", 0.0, 0.30, 0.08, 0.01)
         st.info(
-            "A saída é um relevo/busto frontal 2,5D, não uma cabeça completa em 360°. "
-            "Selecione uma região apertada em torno da cabeça antes da silhueta. "
-            "Todos os 5 pontos aceitam coordenadas de 0 a 100% da caixa da máscara; "
-            "para rostos compactos, suba os controles Y da boca e do queixo até os marcadores coincidirem."
+            "Relevo facial frontal 2,5D. O localizador clássico procura o rosto e os olhos; "
+            "você pode corrigir os cinco marcadores na prévia ao lado. "
+            "Uma foto não contém dados suficientes para reconstruir o verso da cabeça."
         )
-        landmark_col1, landmark_col2, landmark_col3 = st.columns(3)
-        with landmark_col1:
-            left_eye_x = st.slider("Olho esquerdo — X (%)", 0, 100, 32)
-            left_eye_y = st.slider("Olho esquerdo — Y (%)", 0, 100, 40)
-            right_eye_x = st.slider("Olho direito — X (%)", 0, 100, 68)
-            right_eye_y = st.slider("Olho direito — Y (%)", 0, 100, 40)
-        with landmark_col2:
-            nose_x = st.slider("Ponta do nariz — X (%)", 0, 100, 50)
-            nose_y = st.slider("Ponta do nariz — Y (%)", 0, 100, 62)
-            mouth_x = st.slider("Centro da boca — X (%)", 0, 100, 50)
-            mouth_y = st.slider("Centro da boca — Y (%)", 0, 100, 70)
-        with landmark_col3:
-            chin_x = st.slider("Queixo — X (%)", 0, 100, 50)
-            chin_y = st.slider("Queixo — Y (%)", 0, 100, 84)
-        face_landmarks = {
-            "left_eye": (left_eye_x / 100.0, left_eye_y / 100.0),
-            "right_eye": (right_eye_x / 100.0, right_eye_y / 100.0),
-            "nose_tip": (nose_x / 100.0, nose_y / 100.0),
-            "mouth_center": (mouth_x / 100.0, mouth_y / 100.0),
-            "chin_center": (chin_x / 100.0, chin_y / 100.0),
-        }
     else:
         api_url = st.text_input(
             "URL do servidor Hunyuan3D-2.1",
@@ -475,7 +460,7 @@ if needs_silhouette:
         st.image(
             selected_region,
             caption=f"Região selecionada: {selected_region.width} × {selected_region.height} px",
-            use_container_width=True,
+            width="stretch",
         )
 
     roi_signature = hashlib.sha256(
@@ -508,7 +493,7 @@ if needs_silhouette:
 
     st.session_state.setdefault(version_key, 0)
     col_auto, col_clear = st.columns(2)
-    if col_auto.button("Detectar novamente nesta região", use_container_width=True):
+    if col_auto.button("Detectar novamente nesta região", width="stretch"):
         try:
             st.session_state[mask_key] = detect_selected_region()
             st.session_state[note_key] = "Silhueta detectada novamente na região escolhida."
@@ -516,7 +501,7 @@ if needs_silhouette:
             st.error(f"Não foi possível detetar o objeto: {exc}")
         st.session_state[version_key] += 1
         st.rerun()
-    if col_clear.button("Limpar silhueta", use_container_width=True):
+    if col_clear.button("Limpar silhueta", width="stretch"):
         st.session_state[mask_key] = np.zeros((image.height, image.width), dtype=bool)
         st.session_state[note_key] = "Máscara limpa. Pinte o objeto de branco."
         st.session_state[version_key] += 1
@@ -574,7 +559,7 @@ if needs_silhouette:
         "Salvar edição da silhueta",
         type="secondary",
         disabled=not has_pending_edits,
-        use_container_width=True,
+        width="stretch",
         key=f"save_single_mask_{image_id}_{roi_signature}_{st.session_state[version_key]}",
     ):
         st.session_state[mask_key] = draft_mask.copy()
@@ -588,14 +573,80 @@ if needs_silhouette:
         f"Área selecionada: {selected_percent:.1f}% da imagem. "
         "Salve a edição antes de gerar o modelo."
     )
-    if mode == "Rosto humano (guiado, sem IA)" and mask.any() and face_landmarks:
-        st.image(
-            render_landmark_preview(image, mask, face_landmarks),
-            caption="Prévia dos pontos faciais ajustáveis",
-            use_container_width=True,
-        )
     if not mask.any():
         st.warning("A silhueta está vazia. Use o pincel branco para marcar o objeto ou detecte-o novamente.")
+
+# Facial point editing sits below the mask editor, with the photo and markers
+# on the left and the individual X/Y controls on the right.
+if mode == "Rosto humano (guiado, sem IA)" and mask is not None and mask.any():
+    st.subheader("Pontos faciais — prévia e ajuste")
+    face_editor_id = f"{image_id}_{roi_signature}"
+    face_state_prefix = f"face_landmarks_{face_editor_id}"
+    point_names = ("left_eye", "right_eye", "nose_tip", "mouth_center", "chin_center")
+    point_labels = {
+        "left_eye": "Olho esquerdo",
+        "right_eye": "Olho direito",
+        "nose_tip": "Ponta do nariz",
+        "mouth_center": "Centro da boca",
+        "chin_center": "Queixo",
+    }
+
+    if f"{face_state_prefix}_initialized" not in st.session_state:
+        detected_points = detect_face_landmarks(np.asarray(image), mask)
+        initial_points = detected_points or DEFAULT_FACE_LANDMARKS
+        st.session_state[f"{face_state_prefix}_initialized"] = True
+        st.session_state[f"{face_state_prefix}_status"] = (
+            "Rosto frontal detectado automaticamente. Confira os marcadores."
+            if detected_points else
+            "Não foi encontrado um rosto frontal com confiança suficiente. Foram carregados pontos iniciais para ajuste manual."
+        )
+        for point_name in point_names:
+            px, py = initial_points[point_name]
+            st.session_state[f"{face_state_prefix}_{point_name}_x"] = int(round(px * 100))
+            st.session_state[f"{face_state_prefix}_{point_name}_y"] = int(round(py * 100))
+
+    if st.button(
+        "Detectar rosto novamente",
+        key=f"{face_state_prefix}_redetect",
+        width="stretch",
+    ):
+        detected_points = detect_face_landmarks(np.asarray(image), mask)
+        if detected_points:
+            for point_name in point_names:
+                px, py = detected_points[point_name]
+                st.session_state[f"{face_state_prefix}_{point_name}_x"] = int(round(px * 100))
+                st.session_state[f"{face_state_prefix}_{point_name}_y"] = int(round(py * 100))
+            st.session_state[f"{face_state_prefix}_status"] = (
+                "Rosto localizado novamente. Revise os pontos antes de gerar."
+            )
+            st.rerun()
+        else:
+            st.warning("Não foi detectado um rosto frontal. Ajuste os pontos manualmente ou use uma foto mais frontal e nítida.")
+
+    st.caption(st.session_state[f"{face_state_prefix}_status"])
+    point_columns = st.columns(2)
+    point_values = {}
+    for point_index, point_name in enumerate(point_names):
+        with point_columns[point_index % 2]:
+            st.markdown(f"**{point_labels[point_name]}**")
+            x_col, y_col = st.columns(2)
+            with x_col:
+                point_x = st.slider(
+                    "X (%)", 0, 100,
+                    key=f"{face_state_prefix}_{point_name}_x",
+                )
+            with y_col:
+                point_y = st.slider(
+                    "Y (%)", 0, 100,
+                    key=f"{face_state_prefix}_{point_name}_y",
+                )
+            point_values[point_name] = (point_x / 100.0, point_y / 100.0)
+    face_landmarks = point_values
+    face_preview_slot.image(
+        render_landmark_preview(image, mask, face_landmarks),
+        caption="Prévia do rosto — os marcadores usam a caixa da máscara",
+        width="stretch",
+    )
 
 if mode == "Geração completa por IA (Hunyuan3D-2.1)":
     st.warning(
@@ -604,7 +655,7 @@ if mode == "Geração completa por IA (Hunyuan3D-2.1)":
         "precisam de autorização adicional. Consulte a licença antes de usar ou distribuir resultados."
     )
 
-if st.button("Gerar modelo 3D", type="primary", use_container_width=True):
+if st.button("Gerar modelo 3D", type="primary", width="stretch"):
     try:
         with st.spinner("A processar a imagem e a construir a malha 3D..."):
             generated_glb = None
@@ -672,7 +723,7 @@ if mesh is not None:
         margin=dict(l=0, r=0, t=0, b=0),
         height=560,
     )
-    st.plotly_chart(figure, use_container_width=True)
+    st.plotly_chart(figure, width="stretch")
     st.write(
         {
             "Modo": st.session_state.get("generated_mode", ""),

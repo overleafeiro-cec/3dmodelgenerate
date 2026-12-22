@@ -40,8 +40,8 @@ def estimate_depth_map(
         raise ValueError("A imagem deve ser RGB.")
     if foreground.ndim != 2 or foreground.shape != rgb.shape[:2]:
         raise ValueError("A máscara deve ter as dimensões da imagem.")
-    if not 32 <= resolution <= 512:
-        raise ValueError("A resolução deve estar entre 32 e 512.")
+    if not 32 <= resolution <= 768:
+        raise ValueError("A resolução deve estar entre 32 e 768.")
     if not 0 <= lighting_weight <= 0.85:
         raise ValueError("O peso de iluminação deve estar entre 0 e 0,85.")
     if not 0 <= detail_strength <= 0.40:

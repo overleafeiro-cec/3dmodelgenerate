@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from core.face_model import DEFAULT_FACE_LANDMARKS, estimate_face_depth_map
+from core.face_model import DEFAULT_FACE_LANDMARKS, detect_face_landmarks, estimate_face_depth_map
 from geometry.mesh_builder import build_depth_mesh
 
 
@@ -44,3 +44,23 @@ def test_face_detail_strength_is_validated():
     rgb, mask = synthetic_face()
     with pytest.raises(ValueError, match="detalhe"):
         estimate_face_depth_map(rgb, mask, detail_strength=0.7)
+
+
+def test_classic_face_detector_returns_none_when_no_face_is_present():
+    rgb = np.full((240, 240, 3), 127, dtype=np.uint8)
+    mask = np.ones((240, 240), dtype=bool)
+    assert detect_face_landmarks(rgb, mask) is None
+
+
+def test_updated_face_resolution_works_without_truncating_mask():
+    rgb, mask = synthetic_face()
+    depth, cropped = estimate_face_depth_map(rgb, mask, resolution=640)
+    assert depth.shape == cropped.shape
+    assert max(depth.shape) <= 640
+    assert cropped.any()
+    assert np.all(depth[~cropped] == 0)
+
+
+def test_face_defaults_keep_lower_features_inside_compact_head_bounds():
+    assert DEFAULT_FACE_LANDMARKS["mouth_center"][1] <= 0.75
+    assert DEFAULT_FACE_LANDMARKS["chin_center"][1] <= 0.90
