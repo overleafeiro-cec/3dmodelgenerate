@@ -1,5 +1,6 @@
 """Estimativa heurística de profundidade monocular; não usa IA e não é métrica."""
 from __future__ import annotations
+
 import cv2
 import numpy as np
 
@@ -22,9 +23,18 @@ def _fill_holes(mask: np.ndarray) -> np.ndarray:
     return (binary | (flood == 0).astype(np.uint8)).astype(bool)
 
 
-def estimate_depth_map(image: np.ndarray, mask: np.ndarray, resolution: int = 160,
-                       lighting_weight: float = 0.35) -> tuple[np.ndarray, np.ndarray]:
-    """Combina distância à silhueta (prior convexo) e luminância LAB (pista de luz)."""
+def estimate_depth_map(
+    image: np.ndarray,
+    mask: np.ndarray,
+    resolution: int = 160,
+    lighting_weight: float = 0.35,
+    detail_strength: float = 0.12,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Combina volume convexo, contraste local sem iluminação lenta e detalhe de borda.
+
+    O resultado é profundidade relativa: uma foto não permite recuperar escala,
+    cavidades ocultas ou o verso do objeto de forma única.
+    """
     rgb, foreground = np.asarray(image), np.asarray(mask).astype(bool)
     if rgb.ndim != 3 or rgb.shape[2] != 3:
         raise ValueError("A imagem deve ser RGB.")
@@ -34,6 +44,8 @@ def estimate_depth_map(image: np.ndarray, mask: np.ndarray, resolution: int = 16
         raise ValueError("A resolução deve estar entre 32 e 512.")
     if not 0 <= lighting_weight <= 0.85:
         raise ValueError("O peso de iluminação deve estar entre 0 e 0,85.")
+    if not 0 <= detail_strength <= 0.40:
+        raise ValueError("O realce de detalhes deve estar entre 0 e 0,40.")
     if not foreground.any():
         raise ValueError("Nenhum objeto foi encontrado na máscara.")
 
@@ -49,14 +61,31 @@ def estimate_depth_map(image: np.ndarray, mask: np.ndarray, resolution: int = 16
     m = _fill_holes(cv2.resize(mask_crop.astype(np.uint8),(ow,oh),interpolation=cv2.INTER_NEAREST).astype(bool))
     if min(m.shape) < 3 or m.sum() < 9:
         raise ValueError("O objeto segmentado é pequeno demais.")
+
     lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB)
-    lum = cv2.bilateralFilter(lab[:,:,0].astype(np.float32), 7, 24, 7)
+    # CLAHE realça detalhes locais sem depender apenas do contraste global.
+    local_luma = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8)).apply(lab[:, :, 0])
+    lum = local_luma.astype(np.float32) / 255.0
+    lum = cv2.bilateralFilter(lum, 7, 0.08, 5)
+
+    # Separa variação de iluminação lenta de detalhes locais: sombras muito largas
+    # deixam de controlar tanto a geometria, e microcontraste permanece preservado.
+    sigma = max(2.0, 0.025 * max(m.shape))
+    low_frequency = cv2.GaussianBlur(lum, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    high_pass = lum - low_frequency
+    detail_scale = max(float(np.percentile(np.abs(high_pass[m]), 95)), 1e-3)
+    signed_detail = np.clip(high_pass / detail_scale, -1.0, 1.0)
+    local_detail = np.clip(0.5 + 0.5 * signed_detail, 0.0, 1.0)
+
     light = _normalize(lum, m)
+    photometric = 0.70 * light + 0.30 * local_detail
     distance = cv2.distanceTransform(m.astype(np.uint8), cv2.DIST_L2, 5)
     centre = np.power(_normalize(distance, m), 0.72).astype(np.float32)
-    depth = (1-lighting_weight)*centre + lighting_weight*light
-    edge = 0.22 + 0.78*np.clip(distance/max(2.0,0.14*max(m.shape)),0,1)
-    depth = cv2.bilateralFilter(depth.astype(np.float32), 7, 0.12, 5)*edge
+    depth = (1-lighting_weight)*centre + lighting_weight*photometric
+    depth += float(detail_strength) * 0.12 * signed_detail
+
+    edge = 0.26 + 0.74*np.clip(distance/max(2.0,0.14*max(m.shape)),0,1)
+    depth = cv2.bilateralFilter(depth.astype(np.float32), 7, 0.10, 5)*edge
     depth = np.clip(depth,0,1)
     vals = depth[m]
     low, high = np.percentile(vals,[2,99])
