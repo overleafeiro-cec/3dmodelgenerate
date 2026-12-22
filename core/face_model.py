@@ -10,8 +10,8 @@ DEFAULT_FACE_LANDMARKS = {
     "left_eye": (0.32, 0.40),
     "right_eye": (0.68, 0.40),
     "nose_tip": (0.50, 0.62),
-    "mouth_center": (0.50, 0.75),
-    "chin_center": (0.50, 0.90),
+    "mouth_center": (0.50, 0.70),
+    "chin_center": (0.50, 0.84),
 }
 
 _LANDMARK_LABELS = {
