@@ -367,9 +367,7 @@ if st.session_state.get("active_image_id") != image_id:
 
 left, right = st.columns([1, 1])
 with left:
-    # This slot is replaced by the point overlay while editing a face.
-    face_preview_slot = st.empty()
-    face_preview_slot.image(image, caption="Imagem original", width="stretch")
+    st.image(image, caption="Imagem original", width="stretch")
 
 face_landmarks = None
 with right:
@@ -624,10 +622,10 @@ if mode == "Rosto humano (guiado, sem IA)" and mask is not None and mask.any():
             st.warning("Não foi detectado um rosto frontal. Ajuste os pontos manualmente ou use uma foto mais frontal e nítida.")
 
     st.caption(st.session_state[f"{face_state_prefix}_status"])
-    point_columns = st.columns(2)
+    face_image_col, face_controls_col = st.columns([1.15, 1.0], gap="large")
     point_values = {}
-    for point_index, point_name in enumerate(point_names):
-        with point_columns[point_index % 2]:
+    with face_controls_col:
+        for point_name in point_names:
             st.markdown(f"**{point_labels[point_name]}**")
             x_col, y_col = st.columns(2)
             with x_col:
@@ -642,11 +640,12 @@ if mode == "Rosto humano (guiado, sem IA)" and mask is not None and mask.any():
                 )
             point_values[point_name] = (point_x / 100.0, point_y / 100.0)
     face_landmarks = point_values
-    face_preview_slot.image(
-        render_landmark_preview(image, mask, face_landmarks),
-        caption="Prévia do rosto — os marcadores usam a caixa da máscara",
-        width="stretch",
-    )
+    with face_image_col:
+        st.image(
+            render_landmark_preview(image, mask, face_landmarks),
+            caption="Prévia do rosto — os marcadores usam a caixa da máscara",
+            width="stretch",
+        )
 
 if mode == "Geração completa por IA (Hunyuan3D-2.1)":
     st.warning(
