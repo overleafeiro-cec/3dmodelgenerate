@@ -198,7 +198,7 @@ def reconstruct_with_colmap(
             "--FeatureMatching.use_gpu", "1" if use_gpu else "0",
         ]
         if masks is not None:
-            command.extend(["--ImageReader.mask_path", str(mask_dir)])
+            command.extend(["--mask_path", str(mask_dir)])
         try:
             completed = subprocess.run(
                 command,
