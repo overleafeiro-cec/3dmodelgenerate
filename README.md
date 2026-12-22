@@ -7,10 +7,19 @@ Aplicação Python/Streamlit para converter fotografias em modelos 3D. O projeto
 ### 1. Uma fotografia — heurísticas clássicas
 - Relevo 2.5D por heightmap.
 - Extrusão de silhueta.
-- Profundidade relativa estimada a partir de contorno, distância à borda e luminância.
-- Editor manual de máscara.
+- Profundidade relativa com contraste local, remoção parcial de variações lentas de iluminação, filtro bilateral e realce de detalhes.
+- Modelagem facial frontal guiada por 5 pontos ajustáveis (olhos, nariz, boca e queixo), com volumes e reentrâncias anatómicas parametrizadas.
+- Editor manual de máscara para isolar o objeto ou a cabeça.
 
-Uma imagem única não contém informação suficiente para recuperar de forma inequívoca o verso, cavidades e dimensões reais. O modo de profundidade própria produz uma maquete com hipóteses geométricas, não uma digitalização métrica.
+Uma imagem única não contém informação suficiente para recuperar de forma inequívoca o verso, cavidades e dimensões reais. O modo de objeto produz uma maquete com hipóteses geométricas. O modo facial gera um busto/relevo 2,5D frontal: não é uma cabeça completa nem uma digitalização métrica. Os pontos faciais são ajustados pelo utilizador e não dependem de redes neurais ou de um gerador de IA.
+
+**Como usar o modo facial**
+1. Escolha **Rosto humano (guiado, sem IA)** e carregue uma fotografia frontal, nítida e bem iluminada.
+2. Na máscara, mantenha cabeça, orelhas e pescoço; apague tronco e fundo.
+3. Ajuste na prévia os pontos de ambos os olhos, ponta do nariz, centro da boca e queixo.
+4. Regule a profundidade máxima e os detalhes fotográficos, depois gere e descarregue STL.
+
+Para maior semelhança, prefira rosto quase frontal, expressão neutra, sem cabelo cobrindo olhos/nariz/boca, sem filtros e sem sombras duras. O relevo facial reconstrói a face visível; não inventa informação fiável para a parte de trás ou para o perfil oculto.
 
 ### 2. Várias fotografias — fotogrametria sem IA
 O modo multi-vista usa [COLMAP](https://colmap.github.io/) com características SIFT clássicas, Structure-from-Motion (estimativa das câmaras e pontos esparsos), Multi-View Stereo / PatchMatch e Poisson meshing. Não escolhe descritores neurais, calibração aprendida nem modelos generativos.
