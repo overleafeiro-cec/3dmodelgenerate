@@ -388,6 +388,7 @@ with right:
             "Reconstrução própria (profundidade estimada)",
             "Rosto humano (guiado, sem IA)",
             "Geração completa por IA (Hunyuan3D-2.1)",
+            "Geração por IA (Hunyuan3D-2mini-Turbo — CPU)",
         ],
     )
     width_mm = st.slider("Largura do modelo (mm)", 20, 200, 100)
@@ -414,25 +415,48 @@ with right:
             "Uma foto não contém dados suficientes para reconstruir o verso da cabeça."
         )
     else:
+        mini_cpu_mode = mode == "Geração por IA (Hunyuan3D-2mini-Turbo — CPU)"
         api_url = st.text_input(
-            "URL do servidor Hunyuan3D-2.1",
-            value=os.getenv("HUNYUAN3D_API_URL", "http://127.0.0.1:8081"),
-            help="Por padrão, usa um servidor Hunyuan3D executado nesta máquina.",
+            "URL do servidor Hunyuan3D Mini CPU" if mini_cpu_mode else "URL do servidor Hunyuan3D-2.1",
+            value=os.getenv(
+                "HUNYUAN3D_MINI_API_URL" if mini_cpu_mode else "HUNYUAN3D_API_URL",
+                "http://127.0.0.1:8082" if mini_cpu_mode else "http://127.0.0.1:8081",
+            ),
+            help=(
+                "Use http://127.0.0.1:8082 com Run-Mini-API.ps1 no pacote Mini CPU."
+                if mini_cpu_mode else
+                "Por padrão, usa um servidor Hunyuan3D-2.1 executado nesta máquina."
+            ),
         )
-        timeout_seconds = st.slider("Limite de espera da geração (segundos)", 120, 1800, 1200, 60)
+        if mini_cpu_mode:
+            timeout_seconds = st.slider(
+                "Limite de espera da geração Mini CPU (segundos)", 300, 21600, 7200, 300
+            )
+        else:
+            timeout_seconds = st.slider("Limite de espera da geração (segundos)", 120, 1800, 1200, 60)
         if st.button("Testar ligação ao servidor de IA"):
             try:
                 status = check_hunyuan3d_connection(api_url)
                 st.success(f"Servidor Hunyuan3D disponível: {status}")
             except Hunyuan3DError as exc:
                 st.error(str(exc))
-        st.caption("O servidor oficial tenta gerar geometria e texturas PBR; se a etapa de textura falhar, pode devolver a malha sem textura.")
+        if mini_cpu_mode:
+            st.caption(
+                "Mini Turbo ONNX em CPU, sem geração de texturas PBR. Em computadores com 4 GB de RAM, "
+                "o arquivo de paginação no HD pode tornar a geração muito lenta."
+            )
+        else:
+            st.caption(
+                "O servidor Hunyuan3D-2.1 tenta gerar geometria e texturas PBR; se a etapa de textura "
+                "falhar, pode devolver a malha sem textura."
+            )
 
 needs_silhouette = mode in {
     "Extrusão de silhueta",
     "Reconstrução própria (profundidade estimada)",
     "Rosto humano (guiado, sem IA)",
     "Geração completa por IA (Hunyuan3D-2.1)",
+    "Geração por IA (Hunyuan3D-2mini-Turbo — CPU)",
 }
 
 mask = None
@@ -662,6 +686,11 @@ if mode == "Geração completa por IA (Hunyuan3D-2.1)":
         "Reino Unido e Coreia do Sul; produtos com mais de 1 milhão de utilizadores ativos mensais "
         "precisam de autorização adicional. Consulte a licença antes de usar ou distribuir resultados."
     )
+elif mode == "Geração por IA (Hunyuan3D-2mini-Turbo — CPU)":
+    st.info(
+        "Hunyuan3D-2mini-Turbo via ONNX Runtime CPU. Gera geometria sem texturas. "
+        "É uma adaptação experimental para pouca memória; 4 GB de RAM não garantem a conclusão."
+    )
 
 if st.button("Gerar modelo 3D", type="primary", width="stretch"):
     try:
@@ -750,9 +779,10 @@ if mesh is not None:
     )
     glb_data = st.session_state.get("generated_glb")
     if glb_data:
+        is_mini_cpu_result = st.session_state.get("generated_mode") == "Geração por IA (Hunyuan3D-2mini-Turbo — CPU)"
         st.download_button(
-            "Descarregar GLB com materiais e texturas",
+            "Descarregar GLB sem texturas" if is_mini_cpu_result else "Descarregar GLB com materiais e texturas",
             data=glb_data,
-            file_name="3dmodelgenerate-hunyuan.glb",
+            file_name="3dmodelgenerate-mini-cpu.glb" if is_mini_cpu_result else "3dmodelgenerate-hunyuan.glb",
             mime="model/gltf-binary",
         )
