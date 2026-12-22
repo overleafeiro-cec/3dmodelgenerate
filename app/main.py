@@ -11,6 +11,7 @@ from PIL import Image
 from streamlit_drawable_canvas import st_canvas
 
 from core.depth_estimation import estimate_depth_map
+from core.face_model import estimate_face_depth_map, render_landmark_preview
 from core.photogrammetry import PhotogrammetryError, reconstruct_with_colmap
 from core.segmentation import segment_main_object
 from core.silhouette_editor import (
@@ -179,6 +180,7 @@ left, right = st.columns([1, 1])
 with left:
     st.image(image, caption="Imagem original", use_container_width=True)
 
+face_landmarks = None
 with right:
     mode = st.radio(
         "Modo de geração",
@@ -186,6 +188,7 @@ with right:
             "Relevo 2.5D",
             "Extrusão de silhueta",
             "Reconstrução própria (profundidade estimada)",
+            "Rosto humano (guiado, sem IA)",
             "Geração completa por IA (Hunyuan3D-2.1)",
         ],
     )
@@ -202,6 +205,36 @@ with right:
         thickness_mm = st.slider("Profundidade máxima estimada (mm)", 4.0, 60.0, 20.0, 1.0)
         resolution = st.slider("Resolução da reconstrução", 48, 256, 160, 16)
         lighting_weight = st.slider("Peso da iluminação na estimativa", 0.0, 0.85, 0.35, 0.05)
+        detail_strength = st.slider("Realce de detalhes locais", 0.0, 0.40, 0.12, 0.02)
+    elif mode == "Rosto humano (guiado, sem IA)":
+        thickness_mm = st.slider("Profundidade máxima do relevo facial (mm)", 10.0, 60.0, 28.0, 1.0)
+        resolution = st.slider("Resolução da superfície facial", 96, 384, 256, 16)
+        detail_strength = st.slider("Detalhes fotográficos", 0.0, 0.30, 0.10, 0.01)
+        st.info(
+            "Recorte a máscara para manter somente cabeça, orelhas e pescoço. "
+            "Ajuste os 5 pontos usando a prévia: os pontos são relativos à caixa da máscara."
+        )
+        landmark_col1, landmark_col2, landmark_col3 = st.columns(3)
+        with landmark_col1:
+            left_eye_x = st.slider("Olho esquerdo — X (%)", 15, 45, 32)
+            left_eye_y = st.slider("Olho esquerdo — Y (%)", 25, 55, 40)
+            right_eye_x = st.slider("Olho direito — X (%)", 55, 85, 68)
+            right_eye_y = st.slider("Olho direito — Y (%)", 25, 55, 40)
+        with landmark_col2:
+            nose_x = st.slider("Ponta do nariz — X (%)", 42, 58, 50)
+            nose_y = st.slider("Ponta do nariz — Y (%)", 48, 72, 62)
+            mouth_x = st.slider("Centro da boca — X (%)", 42, 58, 50)
+            mouth_y = st.slider("Centro da boca — Y (%)", 65, 84, 75)
+        with landmark_col3:
+            chin_x = st.slider("Queixo — X (%)", 42, 58, 50)
+            chin_y = st.slider("Queixo — Y (%)", 80, 98, 90)
+        face_landmarks = {
+            "left_eye": (left_eye_x / 100.0, left_eye_y / 100.0),
+            "right_eye": (right_eye_x / 100.0, right_eye_y / 100.0),
+            "nose_tip": (nose_x / 100.0, nose_y / 100.0),
+            "mouth_center": (mouth_x / 100.0, mouth_y / 100.0),
+            "chin_center": (chin_x / 100.0, chin_y / 100.0),
+        }
     else:
         api_url = st.text_input(
             "URL do servidor Hunyuan3D-2.1",
@@ -220,6 +253,7 @@ with right:
 needs_silhouette = mode in {
     "Extrusão de silhueta",
     "Reconstrução própria (profundidade estimada)",
+    "Rosto humano (guiado, sem IA)",
     "Geração completa por IA (Hunyuan3D-2.1)",
 }
 
@@ -291,6 +325,12 @@ if needs_silhouette:
     mask = st.session_state[mask_key]
     selected_percent = 100.0 * float(mask.mean())
     st.caption(f"Área selecionada: {selected_percent:.1f}% da imagem. Ajuste o contorno antes de gerar o modelo.")
+    if mode == "Rosto humano (guiado, sem IA)" and mask.any() and face_landmarks:
+        st.image(
+            render_landmark_preview(image, mask, face_landmarks),
+            caption="Prévia dos pontos faciais ajustáveis",
+            use_container_width=True,
+        )
     if not mask.any():
         st.warning("A silhueta está vazia. Use o pincel branco para marcar o objeto ou detete-o novamente.")
 
@@ -316,7 +356,19 @@ if st.button("Gerar modelo 3D", type="primary", use_container_width=True):
                 if mask is None or not mask.any():
                     raise ValueError("A silhueta está vazia. Selecione o objeto antes de continuar.")
                 depth_map, cropped_mask = estimate_depth_map(
-                    np.asarray(image), mask, resolution=resolution, lighting_weight=lighting_weight
+                    np.asarray(image), mask, resolution=resolution,
+                    lighting_weight=lighting_weight, detail_strength=detail_strength
+                )
+                mesh = build_depth_mesh(depth_map, cropped_mask, width_mm, thickness_mm)
+            elif mode == "Rosto humano (guiado, sem IA)":
+                if mask is None or not mask.any():
+                    raise ValueError("A máscara está vazia. Selecione cabeça, orelhas e pescoço.")
+                depth_map, cropped_mask = estimate_face_depth_map(
+                    np.asarray(image),
+                    mask,
+                    landmarks=face_landmarks,
+                    resolution=resolution,
+                    detail_strength=detail_strength,
                 )
                 mesh = build_depth_mesh(depth_map, cropped_mask, width_mm, thickness_mm)
             else:
