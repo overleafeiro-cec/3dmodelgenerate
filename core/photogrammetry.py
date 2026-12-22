@@ -163,8 +163,11 @@ def reconstruct_with_colmap(
     """Run COLMAP's classical automatic SfM+MVS pipeline and return mesh, PLY bytes and log.
 
     Uses SIFT (hand-crafted scale-invariant features), incremental structure-from-motion,
-    PatchMatch multi-view stereo and Poisson meshing. No neural feature model or AI depth model
-    is selected. Dense PatchMatch reconstruction generally requires a CUDA-capable COLMAP build.
+    PatchMatch multi-view stereo and Poisson meshing. Optional per-image foreground masks
+    are passed to COLMAP's automatic reconstructor and dense stereo fusion; masked RGB inputs
+    also receive a neutral matte outside the selected object. No neural feature model or AI
+    depth model is selected. Dense PatchMatch reconstruction generally requires a CUDA-capable
+    COLMAP build.
     """
     quality = quality.upper().strip()
     if quality not in {"LOW", "MEDIUM", "HIGH", "EXTREME"}:
