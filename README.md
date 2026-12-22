@@ -40,6 +40,15 @@ O resultado é uma malha densa reconstruída a partir das correspondências reai
 3. Na aplicação, escolha **Várias fotografias (fotogrametria sem IA)**, carregue as fotos, selecione qualidade e execute.
 4. A aplicação gera STL e PLY em milímetros. Também tenta executar `mesh_texturer` para criar um pacote ZIP com `mesh.ply` e `texture.png`, projetando as fotografias reais sobre a superfície. O pacote texturizado mantém as coordenadas arbitrárias da fotogrametria; o STL separado já está normalizado para a dimensão indicada e não contém texturas.
 
+#### Remoção de fundo e máscaras individuais
+- Ao carregar a pilha de fotos, cada imagem recebe uma máscara inicial independente por GrabCut (visão computacional clássica, sem rede neural).
+- Use o seletor **Fotografia para revisar** para percorrer todas as vistas. Em cada uma, o pincel branco adiciona o objeto e o preto remove o fundo. Também é possível recalcular ou limpar a máscara daquela foto.
+- O processamento inicial de GrabCut reduz temporariamente fotos grandes para no máximo 1600 px no lado maior e amplia a máscara novamente para o tamanho original.
+- As máscaras são gravadas em PNG em uma pasta própria, seguindo o padrão exigido pelo COLMAP: para `images/view_0001.jpg`, a máscara é `masks/view_0001.jpg.png`. Branco é primeiro plano e preto é região excluída. O parâmetro `--mask_path` aplica máscaras por imagem na reconstrução automática.
+- Antes da reconstrução densa, os pixels fora da máscara são substituídos por um fundo cinza neutro. Isso reduz textura do ambiente na etapa PatchMatch; o caminho de máscaras também é encaminhado à fusão estéreo. O resultado é mais isolado, mas contornos muito finos, transparências, reflexos e máscaras imprecisas ainda podem deixar artefatos. Revise cada vista antes de executar.
+
+
+
 Referências oficiais: [COLMAP CLI](https://colmap.github.io/cli.html), [tutorial de reconstrução](https://colmap.github.io/tutorial.html), [formato de saída e atlas de textura](https://colmap.github.io/format.html), [FAQ de GPU/CUDA](https://colmap.github.io/faq.html).
 
 ### 3. Geração por IA — opcional
