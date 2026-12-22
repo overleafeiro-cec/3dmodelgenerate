@@ -211,6 +211,7 @@ with right:
         resolution = st.slider("Resolução da superfície facial", 96, 384, 256, 16)
         detail_strength = st.slider("Detalhes fotográficos", 0.0, 0.30, 0.10, 0.01)
         st.info(
+            "A saída é um relevo/busto frontal 2,5D, não uma cabeça completa em 360°. "
             "Recorte a máscara para manter somente cabeça, orelhas e pescoço. "
             "Ajuste os 5 pontos usando a prévia: os pontos são relativos à caixa da máscara."
         )
