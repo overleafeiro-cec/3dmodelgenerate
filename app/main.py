@@ -86,6 +86,10 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
             "version_key": version_state_key,
         })
 
+    photo_batch_id = hashlib.sha256(
+        "|".join(record["digest"] for record in photo_records).encode("utf-8")
+    ).hexdigest()[:12] if photo_records else "empty"
+
     if photo_records:
         st.subheader("Remoção de fundo e máscaras por fotografia")
         st.write(
@@ -104,7 +108,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
                 f"{i + 1}/{len(photo_records)} — {photo_records[i]['name']} "
                 f"({100.0 * float(np.asarray(st.session_state[photo_records[i]['mask_key']]).mean()):.1f}% selecionado)"
             ),
-            key="multiview_selected_photo",
+            key=f"multiview_selected_photo_{photo_batch_id}",
         )
         record = photo_records[selected_photo]
         current_mask = np.asarray(st.session_state[record["mask_key"]]).astype(bool)
