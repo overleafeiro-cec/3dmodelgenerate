@@ -15,9 +15,10 @@ Uma imagem única não contém informação suficiente para recuperar de forma i
 
 **Como usar o modo facial**
 1. Escolha **Rosto humano (guiado, sem IA)** e carregue uma fotografia frontal, nítida e bem iluminada.
-2. Na máscara, mantenha cabeça, orelhas e pescoço; apague tronco e fundo.
-3. Ajuste na prévia os pontos de ambos os olhos, ponta do nariz, centro da boca e queixo.
-4. Regule a profundidade máxima e os detalhes fotográficos, depois gere e descarregue STL.
+2. Delimite a região da imagem usando os intervalos X e Y antes de gerar a silhueta; prefira recortar apenas a cabeça se o enquadramento incluir muito pescoço ou tronco.
+3. Na máscara, mantenha cabeça e orelhas; use o pincel para adicionar/apagar e clique em **Salvar edição da silhueta**.
+4. Ajuste na prévia os pontos de ambos os olhos, ponta do nariz, centro da boca e queixo. Todos os controles X/Y podem variar de 0 a 100%; os valores iniciais de boca e queixo são mais altos para enquadramentos compactos.
+5. Regule a profundidade máxima e os detalhes fotográficos, depois gere e descarregue STL.
 
 Para maior semelhança, prefira rosto quase frontal, expressão neutra, sem cabelo cobrindo olhos/nariz/boca, sem filtros e sem sombras duras. O relevo facial reconstrói a face visível; não inventa informação fiável para a parte de trás ou para o perfil oculto.
 
@@ -55,7 +56,9 @@ Referências oficiais: [COLMAP CLI](https://colmap.github.io/cli.html), [tutoria
 O backend Hunyuan3D-2.1 continua disponível como opção independente. O servidor e os pesos não são instalados automaticamente. Consulte a [licença oficial](https://github.com/Tencent-Hunyuan/Hunyuan3D-2.1/blob/main/LICENSE) e as condições territoriais/comerciais antes de usar.
 
 ## Editor manual de silhueta
-Nos modos de imagem única, GrabCut fornece uma seleção inicial que pode ser corrigida com pincel branco (adicionar) e preto (apagar).
+Nos modos de imagem única, escolha primeiro uma região de interesse por meio dos intervalos X/Y; a seleção automática e o pincel ficam limitados a essa região. GrabCut fornece uma seleção inicial que pode ser corrigida com pincel branco (adicionar) e preto (apagar). Depois de pintar, clique em **Salvar edição da silhueta** antes de gerar o modelo.
+
+As pinceladas do `streamlit-drawable-canvas` são uma camada transparente separada da imagem de fundo. O editor aplica somente os pixels pintados sobre a máscara salva, preservando a seleção preexistente. No modo multi-vista, salve individualmente cada máscara antes de trocar de fotografia ou iniciar a reconstrução.
 
 ## Instalação
 Requer Python 3.10 ou superior. Instale as dependências:
