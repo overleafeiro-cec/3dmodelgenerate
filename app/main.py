@@ -23,8 +23,8 @@ from core.face_model import estimate_face_depth_map, render_landmark_preview
 from core.photogrammetry import PhotogrammetryError, reconstruct_with_colmap
 from core.segmentation import segment_main_object
 from core.silhouette_editor import (
+    apply_canvas_edit_to_mask,
     apply_silhouette_alpha,
-    canvas_image_to_mask,
     mask_to_canvas_image,
 )
 from engines.ai_engine import Hunyuan3DError, check_hunyuan3d_connection, generate
@@ -120,6 +120,11 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
         )
         record = photo_records[selected_photo]
         current_mask = np.asarray(st.session_state[record["mask_key"]]).astype(bool)
+        draft_key = (
+            f"multiview_mask_draft_{record['digest']}_"
+            f"{st.session_state[record['version_key']]}"
+        )
+        st.session_state.setdefault(draft_key, current_mask.copy())
         preview_col, mask_col = st.columns(2)
         with preview_col:
             st.image(record["image"], caption="Fotografia original", use_container_width=True)
@@ -178,17 +183,37 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
         )
         if canvas_result is not None and canvas_result.image_data is not None:
             try:
-                edited_mask = canvas_image_to_mask(
+                # image_data contains brush strokes only; the background_image
+                # is not sent by streamlit-drawable-canvas. Merge strokes over
+                # the last saved mask instead of interpreting the overlay as a full mask.
+                draft_mask = apply_canvas_edit_to_mask(
                     canvas_result.image_data,
+                    current_mask,
                     (record["image"].height, record["image"].width),
                 )
-                st.session_state[record["mask_key"]] = edited_mask
+                st.session_state[draft_key] = draft_mask
             except ValueError as exc:
                 st.warning(f"Não foi possível aplicar a edição: {exc}")
 
+        draft_mask = np.asarray(st.session_state[draft_key]).astype(bool)
+        has_pending_edits = not np.array_equal(draft_mask, current_mask)
+        if has_pending_edits:
+            st.warning("Há alterações no pincel que ainda não foram salvas.")
+        if st.button(
+            "Salvar edição desta máscara",
+            type="secondary",
+            disabled=not has_pending_edits,
+            use_container_width=True,
+            key=f"save_multiview_mask_{record['digest']}_{st.session_state[record['version_key']]}",
+        ):
+            st.session_state[record["mask_key"]] = draft_mask.copy()
+            st.session_state[record["note_key"]] = "Edição manual salva."
+            st.session_state[record["version_key"]] += 1
+            st.rerun()
+
         st.caption(
             "Revise todas as imagens usando o seletor acima. Máscaras quase vazias ou que cobrem "
-            "praticamente a fotografia inteira impedem a reconstrução."
+            "praticamente a fotografia inteira impedem a reconstrução. Salve cada máscara antes de trocar de foto."
         )
     else:
         st.info("Carregue pelo menos 3 fotografias para criar e revisar as máscaras individuais.")
@@ -371,23 +396,24 @@ with right:
         detail_strength = st.slider("Detalhes fotográficos", 0.0, 0.30, 0.10, 0.01)
         st.info(
             "A saída é um relevo/busto frontal 2,5D, não uma cabeça completa em 360°. "
-            "Recorte a máscara para manter somente cabeça, orelhas e pescoço. "
-            "Ajuste os 5 pontos usando a prévia: os pontos são relativos à caixa da máscara."
+            "Selecione uma região apertada em torno da cabeça antes da silhueta. "
+            "Todos os 5 pontos aceitam coordenadas de 0 a 100% da caixa da máscara; "
+            "para rostos compactos, suba os controles Y da boca e do queixo até os marcadores coincidirem."
         )
         landmark_col1, landmark_col2, landmark_col3 = st.columns(3)
         with landmark_col1:
-            left_eye_x = st.slider("Olho esquerdo — X (%)", 15, 45, 32)
-            left_eye_y = st.slider("Olho esquerdo — Y (%)", 25, 55, 40)
-            right_eye_x = st.slider("Olho direito — X (%)", 55, 85, 68)
-            right_eye_y = st.slider("Olho direito — Y (%)", 25, 55, 40)
+            left_eye_x = st.slider("Olho esquerdo — X (%)", 0, 100, 32)
+            left_eye_y = st.slider("Olho esquerdo — Y (%)", 0, 100, 40)
+            right_eye_x = st.slider("Olho direito — X (%)", 0, 100, 68)
+            right_eye_y = st.slider("Olho direito — Y (%)", 0, 100, 40)
         with landmark_col2:
-            nose_x = st.slider("Ponta do nariz — X (%)", 42, 58, 50)
-            nose_y = st.slider("Ponta do nariz — Y (%)", 48, 72, 62)
-            mouth_x = st.slider("Centro da boca — X (%)", 42, 58, 50)
-            mouth_y = st.slider("Centro da boca — Y (%)", 65, 84, 75)
+            nose_x = st.slider("Ponta do nariz — X (%)", 0, 100, 50)
+            nose_y = st.slider("Ponta do nariz — Y (%)", 0, 100, 62)
+            mouth_x = st.slider("Centro da boca — X (%)", 0, 100, 50)
+            mouth_y = st.slider("Centro da boca — Y (%)", 0, 100, 70)
         with landmark_col3:
-            chin_x = st.slider("Queixo — X (%)", 42, 58, 50)
-            chin_y = st.slider("Queixo — Y (%)", 80, 98, 90)
+            chin_x = st.slider("Queixo — X (%)", 0, 100, 50)
+            chin_y = st.slider("Queixo — Y (%)", 0, 100, 84)
         face_landmarks = {
             "left_eye": (left_eye_x / 100.0, left_eye_y / 100.0),
             "right_eye": (right_eye_x / 100.0, right_eye_y / 100.0),
@@ -419,35 +445,84 @@ needs_silhouette = mode in {
 
 mask = None
 if needs_silhouette:
-    st.subheader("Selecionar e editar a silhueta")
-    st.write("Branco = objeto incluído. Preto = fundo excluído. Pinte para corrigir a seleção automática.")
-    mask_key = f"silhouette_mask_{image_id}"
-    version_key = f"silhouette_canvas_version_{image_id}"
+    st.subheader("Selecionar a região antes da silhueta")
+    st.write(
+        "Defina primeiro a área da foto que contém o objeto. A segmentação automática e o pincel "
+        "ficarão limitados a esse retângulo."
+    )
+    with st.expander("Recortar região de interesse", expanded=True):
+        roi_col_x, roi_col_y = st.columns(2)
+        with roi_col_x:
+            roi_x = st.slider(
+                "Limites horizontais — X (%)",
+                min_value=0, max_value=100, value=(0, 100),
+                key=f"silhouette_roi_x_{image_id}",
+            )
+        with roi_col_y:
+            roi_y = st.slider(
+                "Limites verticais — Y (%)",
+                min_value=0, max_value=100, value=(0, 100),
+                key=f"silhouette_roi_y_{image_id}",
+            )
+        roi_x0 = int(round(image.width * roi_x[0] / 100.0))
+        roi_x1 = int(round(image.width * roi_x[1] / 100.0))
+        roi_y0 = int(round(image.height * roi_y[0] / 100.0))
+        roi_y1 = int(round(image.height * roi_y[1] / 100.0))
+        if roi_x1 - roi_x0 < 20 or roi_y1 - roi_y0 < 20:
+            st.error("A região selecionada é pequena demais. Aumente a largura e a altura.")
+            st.stop()
+        selected_region = image.crop((roi_x0, roi_y0, roi_x1, roi_y1))
+        st.image(
+            selected_region,
+            caption=f"Região selecionada: {selected_region.width} × {selected_region.height} px",
+            use_container_width=True,
+        )
+
+    roi_signature = hashlib.sha256(
+        f"{roi_x0}:{roi_y0}:{roi_x1}:{roi_y1}".encode("ascii")
+    ).hexdigest()[:10]
+    roi_allowed = np.zeros((image.height, image.width), dtype=bool)
+    roi_allowed[roi_y0:roi_y1, roi_x0:roi_x1] = True
+
+    st.subheader("Editar a silhueta")
+    st.write("Branco = objeto incluído. Preto = fundo excluído. As pinceladas ficam limitadas à região selecionada.")
+    mask_key = f"silhouette_mask_{image_id}_{roi_signature}"
+    version_key = f"silhouette_canvas_version_{image_id}_{roi_signature}"
+    note_key = f"silhouette_note_{image_id}_{roi_signature}"
+
+    def detect_selected_region() -> np.ndarray:
+        local_mask = segment_main_object(selected_region)
+        full_mask = np.zeros((image.height, image.width), dtype=bool)
+        full_mask[roi_y0:roi_y1, roi_x0:roi_x1] = local_mask
+        return full_mask
 
     if mask_key not in st.session_state:
         try:
-            st.session_state[mask_key] = segment_main_object(image)
-            st.session_state[f"silhouette_note_{image_id}"] = "Seleção inicial criada automaticamente."
+            st.session_state[mask_key] = detect_selected_region()
+            st.session_state[note_key] = "Seleção inicial criada automaticamente dentro da região escolhida."
         except Exception as exc:
             st.session_state[mask_key] = np.zeros((image.height, image.width), dtype=bool)
-            st.session_state[f"silhouette_note_{image_id}"] = f"Seleção automática indisponível: {exc}. Desenhe a silhueta manualmente."
+            st.session_state[note_key] = (
+                f"Seleção automática indisponível: {exc}. Desenhe a silhueta manualmente."
+            )
 
     st.session_state.setdefault(version_key, 0)
     col_auto, col_clear = st.columns(2)
-    if col_auto.button("Detectar novamente", use_container_width=True):
+    if col_auto.button("Detectar novamente nesta região", use_container_width=True):
         try:
-            st.session_state[mask_key] = segment_main_object(image)
-            st.session_state[f"silhouette_note_{image_id}"] = "Silhueta detetada novamente."
+            st.session_state[mask_key] = detect_selected_region()
+            st.session_state[note_key] = "Silhueta detectada novamente na região escolhida."
         except Exception as exc:
             st.error(f"Não foi possível detetar o objeto: {exc}")
         st.session_state[version_key] += 1
         st.rerun()
     if col_clear.button("Limpar silhueta", use_container_width=True):
         st.session_state[mask_key] = np.zeros((image.height, image.width), dtype=bool)
+        st.session_state[note_key] = "Máscara limpa. Pinte o objeto de branco."
         st.session_state[version_key] += 1
         st.rerun()
 
-    note = st.session_state.get(f"silhouette_note_{image_id}")
+    note = st.session_state.get(note_key)
     if note:
         st.caption(note)
 
@@ -455,10 +530,15 @@ if needs_silhouette:
         "Ação do pincel",
         ["Adicionar à silhueta", "Apagar da silhueta"],
         horizontal=True,
-        key=f"silhouette_action_{image_id}",
+        key=f"silhouette_action_{image_id}_{roi_signature}",
     )
-    brush_width = st.slider("Tamanho do pincel", 3, 64, 20, 1, key=f"silhouette_brush_{image_id}")
-    current_mask = st.session_state[mask_key]
+    brush_width = st.slider(
+        "Tamanho do pincel", 3, 64, 20, 1,
+        key=f"silhouette_brush_{image_id}_{roi_signature}",
+    )
+    current_mask = np.asarray(st.session_state[mask_key]).astype(bool)
+    draft_key = f"silhouette_mask_draft_{image_id}_{roi_signature}_{st.session_state[version_key]}"
+    st.session_state.setdefault(draft_key, current_mask.copy())
     canvas_background = mask_to_canvas_image(current_mask, max_side=680)
     canvas_width, canvas_height = canvas_background.size
     canvas_result = st_canvas(
@@ -471,20 +551,43 @@ if needs_silhouette:
         height=canvas_height,
         width=canvas_width,
         drawing_mode="freedraw",
-        key=f"silhouette_canvas_{image_id}_{st.session_state[version_key]}",
+        key=f"silhouette_canvas_{image_id}_{roi_signature}_{st.session_state[version_key]}",
         return_image_data=True,
     )
     if canvas_result is not None and canvas_result.image_data is not None:
         try:
-            st.session_state[mask_key] = canvas_image_to_mask(
-                canvas_result.image_data, (image.height, image.width)
+            draft_mask = apply_canvas_edit_to_mask(
+                canvas_result.image_data,
+                current_mask,
+                (image.height, image.width),
             )
+            draft_mask &= roi_allowed
+            st.session_state[draft_key] = draft_mask
         except ValueError as exc:
             st.warning(f"Não foi possível ler o desenho: {exc}")
 
-    mask = st.session_state[mask_key]
+    draft_mask = np.asarray(st.session_state[draft_key]).astype(bool)
+    has_pending_edits = not np.array_equal(draft_mask, current_mask)
+    if has_pending_edits:
+        st.warning("Há alterações no pincel que ainda não foram salvas.")
+    if st.button(
+        "Salvar edição da silhueta",
+        type="secondary",
+        disabled=not has_pending_edits,
+        use_container_width=True,
+        key=f"save_single_mask_{image_id}_{roi_signature}_{st.session_state[version_key]}",
+    ):
+        st.session_state[mask_key] = draft_mask.copy()
+        st.session_state[note_key] = "Edição manual da silhueta salva."
+        st.session_state[version_key] += 1
+        st.rerun()
+
+    mask = np.asarray(st.session_state[mask_key]).astype(bool)
     selected_percent = 100.0 * float(mask.mean())
-    st.caption(f"Área selecionada: {selected_percent:.1f}% da imagem. Ajuste o contorno antes de gerar o modelo.")
+    st.caption(
+        f"Área selecionada: {selected_percent:.1f}% da imagem. "
+        "Salve a edição antes de gerar o modelo."
+    )
     if mode == "Rosto humano (guiado, sem IA)" and mask.any() and face_landmarks:
         st.image(
             render_landmark_preview(image, mask, face_landmarks),
@@ -492,7 +595,7 @@ if needs_silhouette:
             use_container_width=True,
         )
     if not mask.any():
-        st.warning("A silhueta está vazia. Use o pincel branco para marcar o objeto ou detete-o novamente.")
+        st.warning("A silhueta está vazia. Use o pincel branco para marcar o objeto ou detecte-o novamente.")
 
 if mode == "Geração completa por IA (Hunyuan3D-2.1)":
     st.warning(
