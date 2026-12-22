@@ -42,6 +42,15 @@ from geometry.mesh_builder import (
 )
 
 
+def _sample_faces_for_preview(faces: np.ndarray, max_faces: int = 50000) -> np.ndarray:
+    """Sample faces across the entire mesh, never just its first rows/region."""
+    face_array = np.asarray(faces)
+    if len(face_array) <= max_faces:
+        return face_array
+    indices = np.linspace(0, len(face_array) - 1, num=max_faces, dtype=np.int64)
+    return face_array[indices]
+
+
 st.set_page_config(page_title="3DModelGenerate", page_icon="🧊", layout="wide")
 st.title("3DModelGenerate")
 st.caption("Reconstrução geométrica clássica, fotogrametria multi-vista e exportação para impressão 3D.")
@@ -299,7 +308,7 @@ if workflow == "Várias fotografias (fotogrametria sem IA)":
     if reconstructed is not None:
         st.subheader("Modelo reconstruído")
         vertices, faces = reconstructed.vertices, reconstructed.faces
-        display_faces = faces[: min(len(faces), 50000)]
+        display_faces = _sample_faces_for_preview(faces, 50000)
         figure = go.Figure(
             data=[
                 go.Mesh3d(
@@ -704,7 +713,7 @@ mesh = st.session_state.get("generated_mesh")
 if mesh is not None:
     st.subheader("Pré-visualização 3D")
     vertices, faces = mesh.vertices, mesh.faces
-    display_faces = faces[: min(len(faces), 30000)]
+    display_faces = _sample_faces_for_preview(faces, 50000)
     figure = go.Figure(
         data=[
             go.Mesh3d(
