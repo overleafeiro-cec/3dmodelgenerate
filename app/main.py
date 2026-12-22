@@ -430,7 +430,7 @@ with right:
         )
         if mini_cpu_mode:
             timeout_seconds = st.slider(
-                "Limite de espera da geração Mini CPU (segundos)", 300, 21600, 7200, 300
+                "Limite de espera da geração Mini CPU (segundos)", 300, 21600, 21600, 300
             )
         else:
             timeout_seconds = st.slider("Limite de espera da geração (segundos)", 120, 1800, 1200, 60)
