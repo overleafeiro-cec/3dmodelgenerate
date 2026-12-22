@@ -54,3 +54,52 @@ def apply_silhouette_alpha(image: Image.Image, mask: np.ndarray) -> Image.Image:
     result = rgb.copy()
     result.putalpha(Image.fromarray((binary.astype(np.uint8) * 255), mode="L"))
     return result
+
+
+
+def apply_canvas_edit_to_mask(
+    image_data: np.ndarray,
+    base_mask: np.ndarray,
+    target_shape: tuple[int, int] | None = None,
+) -> np.ndarray:
+    """Apply transparent canvas brush strokes over an existing black/white mask.
+
+    streamlit-drawable-canvas returns the drawing layer; its background_image
+    is rendered behind the layer and is not included in image_data. Treating
+    image_data as a complete mask therefore erased the existing selection on
+    every edit. This function changes only pixels where the drawing has alpha.
+    White strokes add foreground and black strokes erase it.
+    """
+    data = np.asarray(image_data)
+    base = np.asarray(base_mask).astype(bool)
+    if data.ndim != 3 or data.shape[2] < 3:
+        raise ValueError("O canvas não devolveu uma imagem RGB válida.")
+    if base.ndim != 2 or not base.any():
+        if base.ndim != 2:
+            raise ValueError("A máscara base deve ser uma matriz 2D.")
+    if target_shape is None:
+        target_shape = base.shape
+    target_h, target_w = int(target_shape[0]), int(target_shape[1])
+    if target_h < 1 or target_w < 1:
+        raise ValueError("Dimensões de destino inválidas.")
+
+    values = data.astype(np.float32)
+    if values.size and float(np.nanmax(values)) <= 1.0:
+        values *= 255.0
+    gray = values[:, :, :3].mean(axis=2)
+    if data.shape[2] >= 4:
+        touched = values[:, :, 3] >= 8.0
+    else:
+        # RGB canvas payloads are treated as flattened images for compatibility
+        # with older component releases.
+        touched = np.ones(gray.shape, dtype=bool)
+
+    canvas_h, canvas_w = gray.shape
+    current = cv2.resize(
+        base.astype(np.uint8), (canvas_w, canvas_h), interpolation=cv2.INTER_NEAREST
+    ).astype(bool)
+    current[touched] = gray[touched] >= 127.0
+    restored = cv2.resize(
+        current.astype(np.uint8), (target_w, target_h), interpolation=cv2.INTER_NEAREST
+    )
+    return restored.astype(bool)
